@@ -782,9 +782,8 @@ g_agents() {  # coordinator-hands-off F1, F4, F5: agent files and skill texts
   has_all "skills/spec-review (F5)" skills/spec-review/SKILL.md 'ionian-harness:drafter' 'fix list' 'Status: reviewed' 'Status: approved' 'verbatim' 'never into a reviewer dispatch' 'If the drafter cannot be dispatched, tell the user and stop.' 'findings 4, fixed 3, rejected 1'
   ! grep -qP '\x{2013}|\x{2014}' agents/coder.md agents/reviewer.md agents/drafter.md skills/*/SKILL.md 2>/dev/null; ok "agents and skills: no em or en dashes" $?
 }
-g_handoff() {  # coordinator-hands-off F2: hand-off gate
-  local H="$ROOT/hooks/handoff-gate.sh" hih hd rc err NONE='@@none@@'
-  local r1 r2 r3 r4 r5 r6 r7 r8 rf nr lk hi tp nj p t
+ho_setup() {  # coordinator-hands-off F2 and F3: shared fixture of the g_handoff1..5 groups, so they run in parallel (each group is its own subshell)
+  H="$ROOT/hooks/handoff-gate.sh"; NONE='@@none@@'
   hih="$(mktemp -d "$fresh/hi.XXXXXX")"
   hp() {  # tool, tool_input json, cwd, agent_id, agent_type
     # plain printf: the values are fixed fixture strings, and a process start is what costs time here
@@ -811,7 +810,15 @@ g_handoff() {  # coordinator-hands-off F2: hand-off gate
   r1="$(hrepo "")"; r2="$(hrepo '[handoff]\nallow = "STATE.md,notes/*.md"\n')"; r3="$(hrepo '[handoff]\nallow = " STATE.md , notes/*.md "\n')"
   r4="$(hrepo '[handoff]\nallow = "notes/*.md"\n')"; r5="$(hrepo '[handoff]\nenabled = "false"\n')"; r6="$(hrepo '[handoff]\nallow = "harness.toml"\n')"
   F() { printf '{"file_path":"%s"}' "$1"; }
-
+  fb() {  # name repo command want_rc [agent_id agent_type]: a main-thread (or worker) Bash command through the real gate and the real parser
+    local c="$3"; c="${c//\\/\\\\}"; c="${c//\"/\\\"}"
+    hrun "$2" "$(hp Bash "{\"command\":\"$c\"}" "$2" "$5" "$6")"
+    ok "handoff e2e: $1 (exit $4)" "$([ "$rc" = "$4" ]; echo $?)"
+    [ "$4" = 2 ] && mcheck "handoff e2e: $1 names the coder" "$err" coder "$NONE"
+  }
+}
+g_handoff1() {  # F2.1 to F2.6 and F3.1, F3.3
+  ho_setup
   # F2.1 to F2.4, F2.13 (one line per decision)
   hcase "F2.1 Write src/app.py" "$r1" Write "$(F src/app.py)" 2 1
   mcheck "handoff: F2.1 stderr names the coder" "$err" coder "$NONE"
@@ -833,6 +840,17 @@ g_handoff() {  # coordinator-hands-off F2: hand-off gate
   hlog "handoff: F2.6 worker log carries the raw agent_type" "$r1" 'agent=ionian-harness:coder tool=Write path=src/app\.py allowed'
   hcase "F2.6 bare drafter writes docs/designs/x.md" "$r1" Write "$(F docs/designs/x.md)" 0 1 a2 drafter
   hlog "handoff: F2.6 bare worker log" "$r1" 'agent=drafter tool=Write path=docs/designs/x\.md allowed'
+  # F3.1 and F3.3 end to end
+  fb "F3.1 sed -i" "$r1" "sed -i 's/a/b/' src/app.py" 2
+  fb "F3.1 sed -i with empty suffix" "$r1" "sed -i '' 's/a/b/' src/app.py" 2
+  fb "F3.1 perl -pi" "$r1" "perl -pi -e 's/a/b/' src/app.py" 2
+  fb "F3.1 sed -n" "$r1" "sed -n '1,5p' src/app.py" 0
+  fb "F3.3 pipe into tee" "$r1" 'echo x | tee src/out.txt' 2
+  fb "F3.3 tee -a with input" "$r1" 'tee -a src/out.txt < in.txt' 2
+  fb "F3.3 tee /tmp" "$r1" 'tee /tmp/out.txt' 0
+}
+g_handoff2() {  # F2.7 to F2.9, F2.14, F2.16, F2.19, F2.21, F2.22 and F3.2
+  ho_setup
   # F2.7, F2.8, F2.16 outside the tree and .git
   hcase "F2.7 /tmp/scratch.txt is outside the tree" "$r1" Write "$(F /tmp/scratch.txt)" 0 1
   hlog "handoff: F2.16 outside-tree target is logged absolute and lexical" "$r1" 'agent=main tool=Write path=/tmp/scratch\.txt allowed'
@@ -858,6 +876,15 @@ g_handoff() {  # coordinator-hands-off F2: hand-off gate
   hih="$hi"; hcase "F2.22 Edit of the home config" "$r8" Edit "$(F "$hi/harness/$(basename "$r8").toml")" 2 1
   hlog "handoff: F2.22 log path is the absolute config path" "$r8" "agent=main tool=Edit path=$hi/harness/$(basename "$r8")\\.toml DENIED"
   mcheck "handoff: F2.22 stderr names the coder" "$err" coder "$NONE"
+  # F3.2 end to end
+  fb "F3.2 redirect" "$r1" 'echo x > src/out.txt' 2
+  fb "F3.2 append" "$r1" 'echo x >> src/out.txt' 2
+  fb "F3.2 /dev/null" "$r1" 'echo x > /dev/null' 0
+  fb "F3.2 2>&1 then /dev/null" "$r1" 'make 2>&1 > /dev/null' 0
+  fb "F3.2 /tmp" "$r1" 'echo x > /tmp/out.txt' 0
+}
+g_handoff3() {  # F2.10 to F2.12, F2.17, F2.18 and F3.4 to F3.6
+  ho_setup
   hih="$(mktemp -d "$fresh/hi.XXXXXX")"
   # F2.10, F2.11, F2.18 nothing logged
   hcase "F2.10 enabled = false" "$r5" Write "$(F src/app.py)" 0 0
@@ -881,7 +908,20 @@ g_handoff() {  # coordinator-hands-off F2: hand-off gate
   hlog "handoff: F2.17 no-cwd line, no config check" "$r7" 'agent=main tool=Write path=- allowed note=no-cwd'
   hrun "$rf" '{"tool_name":"Edit","cwd":42,"tool_input":{"file_path":"src/app.py"}}'; [ "$rc" = 0 ]; ok "handoff: F2.17 non-string cwd exits 0" $?
   hlog "handoff: F2.17 non-string cwd line" "$rf" 'agent=main tool=Edit path=- allowed note=no-cwd'
-
+  # F3.4 to F3.6 end to end
+  fb "F3.4 cp into src" "$r1" 'cp /tmp/a.py src/app.py' 2
+  fb "F3.4 mv into src" "$r1" 'mv /tmp/a.py src/app.py' 2
+  fb "F3.4 cp out of src" "$r1" 'cp src/app.py /tmp/app.py' 0
+  fb "F3.5 STATE.md under the default allow" "$r1" 'echo x > STATE.md' 0
+  hlog "handoff e2e: F3.5 log line has path=STATE.md" "$r1" 'agent=main tool=Bash path=STATE\.md allowed'
+  fb "F3.6 quoted > in a commit message" "$r1" 'git commit -m "a > b"' 0
+  fb "F3.6 git merge" "$r1" 'git merge feature' 0
+  fb "F3.6 git stash" "$r1" 'git stash' 0
+  fb "F3.6 git checkout" "$r1" 'git checkout main' 0
+  fb "F3.6 quoted > in echo" "$r1" 'echo "a > b"' 0
+}
+g_handoff4() {  # the Bash plumbing against a stub parser, F3.7 to F3.9
+  ho_setup
   # Bash plumbing against a stub parser (the real lib/write-targets.sh is tested elsewhere)
   tp="$(mktemp -d "$fresh/tp.XXXXXX")"; mkdir "$tp/hooks" "$tp/lib"; cp "$ROOT/hooks/handoff-gate.sh" "$tp/hooks/"; cp "$ROOT/lib/config.sh" "$tp/lib/"
   H="$tp/hooks/handoff-gate.sh"
@@ -913,6 +953,40 @@ g_handoff() {  # coordinator-hands-off F2: hand-off gate
   hcase "Bash with the parser library missing" "$r1" Bash "$(B 'sed -i x src/app.py')" 0 1
   hlog "handoff: Bash without the parser logs path=-" "$r1" 'agent=main tool=Bash path=- allowed'
   jq -e '.hooks.PreToolUse | map(.matcher) | index("Edit|Write|MultiEdit|NotebookEdit|Bash") != null' "$ROOT/hooks/hooks.json" >/dev/null; ok "handoff: hooks.json has the PreToolUse entry" $?
+  H="$ROOT/hooks/handoff-gate.sh"
+  # F3.7 to F3.9 end to end
+  fb "F3.7 python3 -c (documented gap)" "$r1" "python3 -c \"open('src/app.py','w').write('x')\"" 0
+  fb "F3.7 git apply (documented gap)" "$r1" 'git apply fix.patch' 0
+  fb "F3.7 target in a variable (documented gap)" "$r1" 'f=src/app.py; echo x > $f' 0
+  fb "F3.8 worker sed -i" "$r1" "sed -i 's/a/b/' src/app.py" 0 a1 coder
+  fb "F3.9 enabled = false" "$r5" 'echo x > src/out.txt' 0
+  hrun "$r1" 'echo x > src/out.txt'; ok "handoff e2e: F3.9 unparseable stdin (exit 0)" "$([ "$rc" = 0 ]; echo $?)"
+}
+g_handoff5() {  # F3.10 to F3.13
+  ho_setup
+  local hi r8 cn
+  fb "F3.10 cd src then redirect" "$r1" 'cd src && echo x > out.txt' 2
+  mcheck "handoff e2e: F3.10 stderr names src/out.txt" "$err" src/out.txt "$NONE"
+  hlog "handoff e2e: F3.10 log line has the target src/out.txt" "$r1" 'agent=main tool=Bash path=src/out\.txt DENIED'
+  fb "F3.10 cd /tmp then redirect" "$r1" 'cd /tmp && echo x > out.txt' 0
+  fb "F3.11 2> into src" "$r1" 'make 2> src/err.log' 2
+  fb "F3.11 &> into src" "$r1" 'make &> src/all.log' 2
+  fb "F3.11 >| into src" "$r1" 'echo x >| src/out.txt' 2
+  fb "F3.11 2>&1" "$r1" 'make 2>&1' 0
+  fb "F3.11 2> /dev/null" "$r1" 'make 2> /dev/null' 0
+  fb "F3.12 git log redirected into src" "$r1" 'git log > src/x.txt' 2
+  fb "F3.12 git log" "$r1" 'git log' 0
+  for r8 in "$r1" "$r6"; do
+    cn="$([ "$r8" = "$r6" ] && echo ", allow harness.toml")"
+    fb "F3.13 rm harness.toml$cn" "$r8" 'rm harness.toml' 2
+    fb "F3.13 mv harness.toml away$cn" "$r8" 'mv harness.toml /tmp/x' 2
+    fb "F3.13 mv onto harness.toml$cn" "$r8" 'mv /tmp/x harness.toml' 2
+    fb "F3.13 redirect into harness.toml$cn" "$r8" 'echo x > harness.toml' 2
+  done
+  r8="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$r8" init -q; hi="$(mktemp -d "$fresh/hi.XXXXXX")"; mkdir "$hi/harness"
+  printf '[handoff]\nallow = "STATE.md"\n' > "$hi/harness/$(basename "$r8").toml"
+  hih="$hi"; fb "F3.13 rm of the home config by absolute path" "$r8" "rm $hi/harness/$(basename "$r8").toml" 2
+  fb "F3.13 rm of an ordinary file (documented gap)" "$r1" 'rm src/app.py' 0
 }
 g_fast() {  # fast paths of the read gate: commands it does not judge, awkward payloads, non-JSON
   local fr p nasty
@@ -1117,7 +1191,7 @@ OUT="$TROOT/out"; mkdir "$OUT"
 groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_budgetb4 g_session g_commit1 g_commit2 g_commit3 g_commit4 g_secret g_ask1 g_ask2 g_ask3 g_fast"
 groups="$groups g_wtargets"   # coordinator-hands-off F3 parser, own line
 groups="$groups g_agents"   # coordinator-hands-off group, own line
-groups="$groups g_handoff"   # coordinator-hands-off F2, own line
+groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
 for g in $groups; do run_group $g; done
 wait
 total=0
