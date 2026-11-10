@@ -1,0 +1,441 @@
+#!/bin/bash
+# write_targets <cwd> <command>: print the files a Bash command line writes or removes.
+# One line per target, in order of appearance: <kind><TAB><absolute path>, kind = write | remove.
+# Pure bash string work (macOS bash 3.2 safe): no external process, no stderr, always exit 0.
+# It reports targets only; the allow/deny decision belongs to the caller. Documented gaps: python -c,
+# git apply, patch, find -delete, xargs, touch, ln, dd, truncate, install; variables are not expanded.
+# Sourced: defines functions only. Executed: bash lib/write-targets.sh <cwd> <command>.
+#
+# Word state lives in locals of write_targets, which the _wt_ helpers reach by dynamic scope.
+
+_wt_find() {  # ch, start: set pc to the next ch at or after start; 1 if none
+  local j=$2
+  while [ "$j" -lt "$n" ]; do
+    if [ "${s:$j:1}" = "$1" ]; then pc=$j; return 0; fi
+    j=$((j+1))
+  done
+  return 1
+}
+
+_wt_pclose() {  # start (just after an opening paren): set pc to the matching close paren; 1 if unbalanced
+  local j=$1 d=1 c
+  while [ "$j" -lt "$n" ]; do
+    c=${s:$j:1}
+    case "$c" in
+      \\) j=$((j+1)) ;;
+      "'") j=$((j+1)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != "'" ]; do j=$((j+1)); done ;;
+      '"') j=$((j+1))
+           while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != '"' ]; do
+             if [ "${s:$j:1}" = '\' ]; then j=$((j+1)); fi
+             j=$((j+1))
+           done ;;
+      '(') d=$((d+1)) ;;
+      ')') d=$((d-1)); if [ "$d" = 0 ]; then pc=$j; return 0; fi ;;
+    esac
+    j=$((j+1))
+  done
+  return 1
+}
+
+_wt_push() {  # text, kind (w word, r write redirect, i input, h heredoc, s separator, g grouping), unresolvable
+  T[nt]=$1; K[nt]=$2; U[nt]=$3; nt=$((nt+1))
+}
+
+_wt_flush() {  # end the word in progress
+  if [ "$has" = 1 ]; then
+    if [ "$nt" -gt 0 ] && [ "${K[$((nt-1))]}" = h ]; then HD[nh]=$w; HDd[nh]=${T[$((nt-1))]}; nh=$((nh+1)); fi
+    _wt_push "$w" w "$unres"
+  fi
+  w=''; has=0; unres=0; wdig=1
+}
+
+_wt_fd() {  # before a redirect operator: a digits-only word in progress is its fd number, else end the word
+  if [ "$has" = 1 ] && [ "$wdig" = 1 ] && [ -n "$w" ]; then w=''; has=0; unres=0; wdig=1; else _wt_flush; fi
+}
+
+_wt_heredocs() {  # at a newline: skip the lines of every pending heredoc
+  local k=0 line rest
+  while [ "$k" -lt "$nh" ]; do
+    while [ "$i" -lt "$n" ]; do
+      rest=${s:$i}
+      line=${rest%%"$nl"*}
+      i=$((i+${#line}+1))
+      if [ "${HDd[$k]}" = '<<-' ]; then
+        while [ "${line:0:1}" = "$tab" ]; do line=${line:1}; done
+      fi
+      if [ "$line" = "${HD[$k]}" ]; then break; fi
+    done
+    k=$((k+1))
+  done
+  nh=0
+}
+
+_wt_tokenise() {
+  local c nxt j op kind
+  while [ "$i" -lt "$n" ]; do
+    c=${s:$i:1}
+    case "$c" in
+      ' '|"$tab") _wt_flush ;;
+      "$nl") _wt_flush; _wt_push '' s 0; i=$((i+1))
+             if [ "$nh" -gt 0 ]; then _wt_heredocs; fi
+             continue ;;
+      \\) if [ "$((i+1))" -ge "$n" ]; then i=$n; continue; fi
+          nxt=${s:$((i+1)):1}
+          if [ "$nxt" = "$nl" ]; then i=$((i+2)); continue; fi
+          w="$w$nxt"; has=1; wdig=0; i=$((i+2)); continue ;;
+      "'") j=$((i+1))
+           while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != "'" ]; do j=$((j+1)); done
+           if [ "$j" -ge "$n" ]; then bad=1; break; fi
+           w="$w${s:$((i+1)):$((j-i-1))}"; has=1; wdig=0; i=$((j+1)); continue ;;
+      '"') j=$((i+1)); has=1; wdig=0
+           while [ "$j" -lt "$n" ]; do
+             c=${s:$j:1}
+             if [ "$c" = '"' ]; then break; fi
+             case "$c" in
+               \\) nxt=${s:$((j+1)):1}
+                   case "$nxt" in
+                     '"'|'\'|'$'|'`') w="$w$nxt"; j=$((j+2)) ;;
+                     *) w="$w\\"; j=$((j+1)) ;;
+                   esac ;;
+               '$') nxt=${s:$((j+1)):1}; unres=1
+                    if [ "$nxt" = '(' ]; then
+                      _wt_pclose $((j+2)) || { bad=1; break; }
+                      w="$w${s:$j:$((pc-j+1))}"; j=$((pc+1))
+                    elif [ "$nxt" = '{' ]; then
+                      _wt_find '}' $((j+2)) || { bad=1; break; }
+                      w="$w${s:$j:$((pc-j+1))}"; j=$((pc+1))
+                    else
+                      w="$w\$"; j=$((j+1))
+                    fi ;;
+               '`') unres=1
+                    _wt_find '`' $((j+1)) || { bad=1; break; }
+                    w="$w${s:$j:$((pc-j+1))}"; j=$((pc+1)) ;;
+               *) w="$w$c"; j=$((j+1)) ;;
+             esac
+           done
+           if [ "$bad" = 1 ] || [ "$j" -ge "$n" ]; then bad=1; break; fi
+           i=$((j+1)); continue ;;
+      '$') nxt=${s:$((i+1)):1}; has=1; wdig=0; unres=1
+           if [ "$nxt" = '(' ]; then
+             _wt_pclose $((i+2)) || { bad=1; break; }
+             w="$w${s:$i:$((pc-i+1))}"; i=$((pc+1)); continue
+           elif [ "$nxt" = '{' ]; then
+             _wt_find '}' $((i+2)) || { bad=1; break; }
+             w="$w${s:$i:$((pc-i+1))}"; i=$((pc+1)); continue
+           fi
+           w="$w\$"; i=$((i+1)); continue ;;
+      '`') has=1; wdig=0; unres=1
+           _wt_find '`' $((i+1)) || { bad=1; break; }
+           w="$w${s:$i:$((pc-i+1))}"; i=$((pc+1)); continue ;;
+      ';') _wt_flush; _wt_push '' s 0 ;;
+      '|') _wt_flush
+           nxt=${s:$((i+1)):1}
+           if [ "$nxt" = '|' ] || [ "$nxt" = '&' ]; then i=$((i+1)); fi
+           _wt_push '' s 0 ;;
+      '&') nxt=${s:$((i+1)):1}
+           if [ "$nxt" = '&' ]; then _wt_flush; _wt_push '' s 0; i=$((i+1))
+           elif [ "$nxt" = '>' ]; then
+             _wt_flush
+             if [ "${s:$((i+2)):1}" = '>' ]; then _wt_push '&>>' r 0; i=$((i+2)); else _wt_push '&>' r 0; i=$((i+1)); fi
+           else _wt_flush; _wt_push '' s 0
+           fi ;;
+      '>'|'<') nxt=${s:$((i+1)):1}
+           if [ "$nxt" = '(' ]; then   # process substitution: an opaque word
+             has=1; wdig=0; unres=1
+             _wt_pclose $((i+2)) || { bad=1; break; }
+             w="$w${s:$i:$((pc-i+1))}"; i=$((pc+1)); continue
+           fi
+           _wt_fd
+           kind=i
+           if [ "$c" = '>' ]; then
+             kind=r
+             case "$nxt" in
+               '>') op='>>'; i=$((i+1)) ;;
+               '|') op='>|'; i=$((i+1)) ;;
+               '&') op='>&'; i=$((i+1)) ;;
+               *) op='>' ;;
+             esac
+           else
+             op='<'
+             if [ "$nxt" = '<' ]; then
+               if [ "${s:$((i+2)):1}" = '<' ]; then op='<<<'; i=$((i+2))
+               elif [ "${s:$((i+2)):1}" = '-' ]; then op='<<-'; kind=h; i=$((i+2))
+               else op='<<'; kind=h; i=$((i+1))
+               fi
+             elif [ "$nxt" = '&' ]; then i=$((i+1))
+             fi
+           fi
+           _wt_push "$op" "$kind" 0 ;;
+      '('|')') _wt_flush; _wt_push "$c" g 0 ;;
+      '#') if [ "$has" = 0 ]; then
+             while [ "$i" -lt "$n" ] && [ "${s:$i:1}" != "$nl" ]; do i=$((i+1)); done
+             continue
+           fi
+           w="$w#"; wdig=0 ;;
+      *) w="$w$c"; has=1
+         case "$c" in [0-9]) ;; *) wdig=0 ;; esac ;;
+    esac
+    i=$((i+1))
+  done
+  if [ "$bad" != 1 ]; then _wt_flush; fi
+}
+
+_wt_abs() {  # word: set res to its absolute path; empty when it cannot be placed
+  res=
+  case "$1" in
+    '~') res=${HOME-} ;;
+    '~/'*) if [ -n "${HOME-}" ]; then res="${HOME}/${1:2}"; fi ;;
+    /*) res=$1 ;;
+    *) [ "$cwdok" = 1 ] || return 0
+       case "$cwd" in */) res="$cwd$1" ;; *) res="$cwd/$1" ;; esac ;;
+  esac
+  return 0
+}
+
+_wt_isdig() {  # word is non-empty and all digits
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  return 0
+}
+
+_wt_emit() {  # kind, word index
+  if [ "${CU[$2]}" = 1 ] || [ -z "${CW[$2]}" ]; then return 0; fi
+  _wt_abs "${CW[$2]}"
+  if [ -n "$res" ]; then printf '%s\t%s\n' "$1" "$res"; fi
+  return 0
+}
+
+_wt_redir() {  # op, token index of the target word
+  local t=${T[$2]}
+  if [ "$1" = '>&' ] && { [ "$t" = - ] || _wt_isdig "$t"; }; then return 0; fi
+  if [ "${U[$2]}" = 1 ] || [ -z "$t" ]; then return 0; fi
+  case "$t" in /dev/*) return 0 ;; esac
+  _wt_abs "$t"
+  if [ -n "$res" ]; then printf 'write\t%s\n' "$res"; fi
+  return 0
+}
+
+_wt_cd() {  # first argument index
+  local a=$1
+  while [ "$a" -lt "$cn" ]; do
+    case "${CW[$a]}" in -P|-L|--) a=$((a+1)) ;; *) break ;; esac
+  done
+  if [ "$a" -ge "$cn" ] || [ "${CW[$a]}" = '~' ]; then
+    cwd=${HOME-}; if [ -n "$cwd" ]; then cwdok=1; else cwdok=0; fi
+    return 0
+  fi
+  [ "${CW[$a]}" = - ] && return 0
+  [ -z "${CW[$a]}" ] && return 0
+  if [ "${CU[$a]}" = 1 ]; then cwdok=0; return 0; fi
+  _wt_abs "${CW[$a]}"
+  if [ -n "$res" ]; then cwd=$res; cwdok=1; else cwdok=0; fi
+  return 0
+}
+
+_wt_inplace_files() {  # in-place flag, script-given flag, nonopt indices: emit the files written
+  local first=1 idx
+  [ "$1" = 1 ] || return 0
+  for idx in $3; do
+    if [ "$2" = 0 ] && [ "$first" = 1 ]; then first=0; continue; fi
+    _wt_emit write "$idx"
+  done
+}
+
+_wt_sed() {  # first argument index
+  local a=$1 inpl=0 hasE=0 endopt=0 nonopt='' t c rest
+  while [ "$a" -lt "$cn" ]; do
+    t=${CW[$a]}
+    if [ "$endopt" = 0 ]; then
+      case "$t" in
+        --) endopt=1; a=$((a+1)); continue ;;
+        --in-place|--in-place=*) inpl=1; a=$((a+1)); continue ;;
+        --expression=*|--file=*) hasE=1; a=$((a+1)); continue ;;
+        --expression|--file) hasE=1; a=$((a+2)); continue ;;
+        --*) a=$((a+1)); continue ;;
+        -?*) rest=${t:1}
+             while [ -n "$rest" ]; do
+               c=${rest:0:1}; rest=${rest:1}
+               case "$c" in
+                 i) inpl=1
+                    if [ -z "$rest" ] && [ "$((a+1))" -lt "$cn" ] && [ -z "${CW[$((a+1))]}" ]; then a=$((a+1)); fi
+                    rest= ;;
+                 e|f) hasE=1; if [ -z "$rest" ]; then a=$((a+1)); fi; rest= ;;
+               esac
+             done
+             a=$((a+1)); continue ;;
+      esac
+    fi
+    nonopt="$nonopt $a"; a=$((a+1))
+  done
+  _wt_inplace_files "$inpl" "$hasE" "$nonopt"
+}
+
+_wt_perl() {  # first argument index
+  local a=$1 inpl=0 hasE=0 endopt=0 nonopt='' t c rest
+  while [ "$a" -lt "$cn" ]; do
+    t=${CW[$a]}
+    if [ "$endopt" = 0 ]; then
+      case "$t" in
+        --) endopt=1; a=$((a+1)); continue ;;
+        --*) a=$((a+1)); continue ;;
+        -?*) rest=${t:1}
+             while [ -n "$rest" ]; do
+               c=${rest:0:1}; rest=${rest:1}
+               case "$c" in
+                 i) inpl=1; rest= ;;
+                 e|E) hasE=1; if [ -z "$rest" ]; then a=$((a+1)); fi; rest= ;;
+                 M|m|I|x|d|D) rest= ;;
+               esac
+             done
+             a=$((a+1)); continue ;;
+      esac
+    fi
+    nonopt="$nonopt $a"; a=$((a+1))
+  done
+  _wt_inplace_files "$inpl" "$hasE" "$nonopt"
+}
+
+_wt_each() {  # kind, first argument index: every non-option word is a target (tee, rm)
+  local a=$2 endopt=0 t
+  while [ "$a" -lt "$cn" ]; do
+    t=${CW[$a]}
+    if [ "$endopt" = 0 ]; then
+      case "$t" in
+        --) endopt=1; a=$((a+1)); continue ;;
+        -?*) a=$((a+1)); continue ;;
+      esac
+    fi
+    _wt_emit "$1" "$a"; a=$((a+1))
+  done
+}
+
+_wt_cpmv() {  # cp or mv, first argument index
+  local a=$2 endopt=0 nonopt='' t c rest havet=0 tv='' tu=0 srcs='' prev='' idx bn dpath dirmode=0 nsrc
+  while [ "$a" -lt "$cn" ]; do
+    t=${CW[$a]}
+    if [ "$endopt" = 0 ]; then
+      case "$t" in
+        --) endopt=1; a=$((a+1)); continue ;;
+        --target-directory=*) havet=1; tv=${t#*=}; tu=${CU[$a]}; a=$((a+1)); continue ;;
+        --target-directory) havet=1
+          if [ "$((a+1))" -lt "$cn" ]; then tv=${CW[$((a+1))]}; tu=${CU[$((a+1))]}; fi
+          a=$((a+2)); continue ;;
+        --*) a=$((a+1)); continue ;;
+        -?*) rest=${t:1}
+             while [ -n "$rest" ]; do
+               c=${rest:0:1}; rest=${rest:1}
+               if [ "$c" = t ]; then
+                 havet=1
+                 if [ -z "$rest" ]; then
+                   a=$((a+1))
+                   if [ "$a" -lt "$cn" ]; then tv=${CW[$a]}; tu=${CU[$a]}; fi
+                 else tv=$rest; tu=${CU[$a]}
+                 fi
+                 rest=
+               fi
+             done
+             a=$((a+1)); continue ;;
+      esac
+    fi
+    nonopt="$nonopt $a"; a=$((a+1))
+  done
+  if [ "$havet" = 1 ]; then
+    srcs=$nonopt; dirmode=1
+  else
+    for idx in $nonopt; do
+      if [ -n "$prev" ]; then srcs="$srcs $prev"; fi
+      prev=$idx
+    done
+    [ -n "$srcs" ] || return 0
+  fi
+  if [ "$1" = mv ]; then
+    for idx in $srcs; do _wt_emit remove "$idx"; done
+  fi
+  if [ "$havet" = 1 ]; then
+    [ "$tu" = 1 ] && return 0
+    [ -n "$tv" ] || return 0
+    _wt_abs "$tv"; dpath=$res
+  else
+    [ "${CU[$prev]}" = 1 ] && return 0
+    [ -n "${CW[$prev]}" ] || return 0
+    _wt_abs "${CW[$prev]}"; dpath=$res
+    set -- $srcs; nsrc=$#
+    if [ "$nsrc" -ge 2 ]; then dirmode=1; fi
+    case "${CW[$prev]}" in */) dirmode=1 ;; esac
+    if [ -n "$dpath" ] && [ -d "$dpath" ]; then dirmode=1; fi
+  fi
+  [ -n "$dpath" ] || return 0
+  if [ "$dirmode" = 0 ]; then printf 'write\t%s\n' "$dpath"; return 0; fi
+  for idx in $srcs; do
+    [ "${CU[$idx]}" = 1 ] && continue
+    bn=${CW[$idx]}
+    while [ "${bn%/}" != "$bn" ]; do bn=${bn%/}; done
+    bn=${bn##*/}
+    [ -n "$bn" ] || continue
+    printf 'write\t%s/%s\n' "${dpath%/}" "$bn"
+  done
+  return 0
+}
+
+_wt_cmd() {  # run the collected command words CW[0..cn-1]
+  local b=0 w1 nm name
+  while [ "$b" -lt "$cn" ]; do
+    w1=${CW[$b]}
+    case "$w1" in
+      sudo|env|command|builtin|exec|nohup|time|'{'|'!') b=$((b+1)); continue ;;
+    esac
+    nm=${w1%%=*}
+    if [ "$nm" != "$w1" ] && [ -n "$nm" ]; then
+      case "$nm" in [0-9]*|*[!A-Za-z0-9_]*) ;; *) b=$((b+1)); continue ;; esac
+    fi
+    break
+  done
+  if [ "$cn" -gt "$b" ] && [ "${CW[$((cn-1))]}" = '}' ]; then cn=$((cn-1)); fi
+  [ "$b" -lt "$cn" ] || return 0
+  [ "${CU[$b]}" = 1 ] && return 0
+  name=${CW[$b]##*/}
+  case "$name" in
+    cd) _wt_cd $((b+1)) ;;
+    sed|gsed) _wt_sed $((b+1)) ;;
+    perl) _wt_perl $((b+1)) ;;
+    tee) _wt_each write $((b+1)) ;;
+    rm) _wt_each remove $((b+1)) ;;
+    cp) _wt_cpmv cp $((b+1)) ;;
+    mv) _wt_cpmv mv $((b+1)) ;;
+  esac
+  return 0
+}
+
+_wt_main() {
+  local s=$2 n i=0 w='' has=0 unres=0 wdig=1 bad=0 pc=0 nt=0 nh=0 k=0 cn=0 res=
+  local cwd=$1 cwdok=0 tab nl
+  local -a T K U HD HDd CW CU
+  T=(); K=(); U=(); HD=(); HDd=(); CW=(); CU=()
+  tab=$'\t'
+  nl=$'\n'
+  n=${#s}
+  if [ -n "$cwd" ]; then cwdok=1; fi
+  _wt_tokenise
+  while [ "$k" -lt "$nt" ]; do
+    case "${K[$k]}" in
+      w) CW[cn]=${T[$k]}; CU[cn]=${U[$k]}; cn=$((cn+1)) ;;
+      r) if [ "$((k+1))" -lt "$nt" ] && [ "${K[$((k+1))]}" = w ]; then
+           _wt_redir "${T[$k]}" $((k+1)); k=$((k+1))
+         fi ;;
+      i|h) if [ "$((k+1))" -lt "$nt" ] && [ "${K[$((k+1))]}" = w ]; then k=$((k+1)); fi ;;
+      s) _wt_cmd; cn=0 ;;
+    esac
+    k=$((k+1))
+  done
+  _wt_cmd
+  return 0
+}
+
+write_targets() {  # cwd, command
+  _wt_main "$1" "$2" 2>/dev/null
+  return 0
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  write_targets "$1" "$2"
+  exit 0
+fi
