@@ -951,11 +951,171 @@ EOF
   check "commit: plain commit --no-verify still denied"       2 $C '{"tool_name":"Bash","cwd":"'"$cr"'","tool_input":{"command":"git commit --no-verify -m x"}}'
   echo 'this is not json {' | rg; ok "read: non-JSON payload fails open" $?
 }
+g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
+  local vb va tb wr rv nl2 err d got
+  vb="$(compgen -v)"
+  . "$ROOT/lib/write-targets.sh"
+  va="$(compgen -v)"
+  [ "$vb" = "$va" ]; ok "wtargets: sourcing defines no variables" $?
+  tb="$(printf '\t')"; wr="write$tb"; rv="remove$tb"; nl2='
+'
+  wt() {  # command, wanted output, [cwd]: the command is the check name
+    local g; g="$(write_targets "${3:-/w}" "$1")"; n=$((n+1))
+    if [ "$g" = "$2" ]; then echo "ok   wtargets: $1"; else echo "FAIL wtargets: $1: got [$g] want [$2]"; fail=1; fi
+  }
+  got="$(bash "$ROOT/lib/write-targets.sh" /w 'echo x > a')"; [ "$got" = "${wr}/w/a" ]; ok "wtargets: CLI form prints the target" $?
+  err="$(for c in 'echo "unterminated' 'cat <<EOF' '>' "echo 'abc" 'echo $(' '))((' 'echo `x'; do write_targets /w "$c" 2>&1 >/dev/null; done)"
+  [ -z "$err" ]; ok "wtargets: garbage input prints nothing on stderr" $?
+  write_targets /w '>' >/dev/null; ok "wtargets: returns 0 on garbage" $?
+  wt 'echo ok > a; echo "x' "${wr}/w/a"
+  wt 'echo x > "a' ''
+  # F3.1
+  wt "sed -i 's/a/b/' src/app.py" "${wr}/w/src/app.py"
+  wt "sed -i '' 's/a/b/' src/app.py" "${wr}/w/src/app.py"
+  wt "perl -pi -e 's/a/b/' src/app.py" "${wr}/w/src/app.py"
+  wt "sed -n '1,5p' src/app.py" ''
+  wt "sed 's/a/b/' f" ''
+  # F3.2
+  wt 'echo x > src/out.txt' "${wr}/w/src/out.txt"
+  wt 'echo x >> src/out.txt' "${wr}/w/src/out.txt"
+  wt 'echo x > /dev/null' ''
+  wt 'make 2>&1 > /dev/null' ''
+  wt 'echo x > /tmp/out.txt' "${wr}/tmp/out.txt"
+  # F3.3
+  wt 'echo x | tee src/out.txt' "${wr}/w/src/out.txt"
+  wt 'tee -a src/out.txt < in.txt' "${wr}/w/src/out.txt"
+  wt 'tee /tmp/out.txt' "${wr}/tmp/out.txt"
+  wt 'tee -- -a b' "${wr}/w/-a${nl2}${wr}/w/b"
+  # F3.4
+  wt 'cp /tmp/a.py src/app.py' "${wr}/w/src/app.py"
+  wt 'mv /tmp/a.py src/app.py' "${rv}/tmp/a.py${nl2}${wr}/w/src/app.py"
+  wt 'cp src/app.py /tmp/app.py' "${wr}/tmp/app.py"
+  # F3.5
+  wt 'echo x > STATE.md' "${wr}/w/STATE.md"
+  # F3.6
+  wt 'git commit -m "a > b"' ''
+  wt 'git merge feature' ''
+  wt 'git stash' ''
+  wt 'git checkout main' ''
+  wt 'echo "a > b"' ''
+  # F3.7
+  wt "python3 -c \"open('src/app.py','w').write('x')\"" ''
+  wt 'git apply fix.patch' ''
+  wt 'f=src/app.py; echo x > $f' ''
+  # F3.10
+  wt 'cd src && echo x > out.txt' "${wr}/w/src/out.txt"
+  wt 'cd /tmp && echo x > out.txt' "${wr}/tmp/out.txt"
+  wt 'echo a & echo b > c' "${wr}/w/c"
+  wt 'make 2>&1 && echo x > d' "${wr}/w/d"
+  wt 'false || echo x > d' "${wr}/w/d"
+  wt 'echo a | cat > d' "${wr}/w/d"
+  wt 'echo a |& cat > d' "${wr}/w/d"
+  # F3.11
+  wt 'make 2> src/err.log' "${wr}/w/src/err.log"
+  wt 'make &> src/all.log' "${wr}/w/src/all.log"
+  wt 'echo x >| src/out.txt' "${wr}/w/src/out.txt"
+  wt 'make 2>&1' ''
+  wt 'make 2> /dev/null' ''
+  # F3.12
+  wt 'git log > src/x.txt' "${wr}/w/src/x.txt"
+  wt 'git log' ''
+  # F3.13
+  wt 'rm harness.toml' "${rv}/w/harness.toml"
+  wt 'mv harness.toml /tmp/x' "${rv}/w/harness.toml${nl2}${wr}/tmp/x"
+  wt 'mv /tmp/x harness.toml' "${rv}/tmp/x${nl2}${wr}/w/harness.toml"
+  wt 'rm /abs/home/harness/w.toml' "${rv}/abs/home/harness/w.toml"
+  wt 'rm src/app.py' "${rv}/w/src/app.py"
+  # redirect forms
+  wt 'echo x >out' "${wr}/w/out"
+  wt 'make 2>err' "${wr}/w/err"
+  wt 'make &>>all' "${wr}/w/all"
+  wt 'make >&file' "${wr}/w/file"
+  wt 'make >&2' ''
+  wt 'make 2>&-' ''
+  wt 'make >&-' ''
+  wt 'echo 2 > f' "${wr}/w/f"
+  wt 'echo x > "my file.txt"' "${wr}/w/my file.txt"
+  wt 'echo x > ~/y' "${wr}$HOME/y"
+  wt 'echo x > a.*' "${wr}/w/a.*"
+  # quotes
+  wt "echo 'a > b'" ''
+  wt 'echo a\>b' ''
+  wt 'echo "a \" > b"' ''
+  wt 'echo "a" > "b c"' "${wr}/w/b c"
+  wt 'echo x # > f' ''
+  # substitutions are opaque
+  wt 'echo $(echo x > a) > b' "${wr}/w/b"
+  wt 'echo `echo x > a` > b' "${wr}/w/b"
+  wt 'echo "$(echo x > a)" > b' "${wr}/w/b"
+  wt 'echo $(echo ")" > a) > b' "${wr}/w/b"
+  # heredocs and here-strings
+  wt "cat > f <<'EOF'${nl2}echo y > z${nl2}EOF" "${wr}/w/f"
+  wt "cat <<\"EOF\" > f${nl2}x > y${nl2}EOF${nl2}echo a > after" "${wr}/w/f${nl2}${wr}/w/after"
+  wt "cat <<-EOF > f${nl2}${tb}body > x${nl2}${tb}EOF${nl2}echo z > after" "${wr}/w/f${nl2}${wr}/w/after"
+  wt "cat <<EOF > f${nl2}echo y > z" "${wr}/w/f"
+  wt 'cat <<< "a > b"' ''
+  wt 'cat < in.txt' ''
+  wt "echo a${nl2}echo b > c" "${wr}/w/c"
+  # leading words
+  wt 'sudo sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'A=1 B=2 sed -i s/a/b/ f' "${wr}/w/f"
+  wt '/usr/bin/sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'gsed -i s/a/b/ f' "${wr}/w/f"
+  wt 'env A=1 nohup time rm f' "${rv}/w/f"
+  wt '{ rm f; }' "${rv}/w/f"
+  wt '(cd src && echo x > out.txt)' "${wr}/w/src/out.txt"
+  # sed and perl
+  wt 'sed -Ei s/a/b/ f' "${wr}/w/f"
+  wt 'sed -ni p f' "${wr}/w/f"
+  wt 'sed -i.bak -e s/a/b/ -e s/c/d/ a b' "${wr}/w/a${nl2}${wr}/w/b"
+  wt 'sed --in-place=.bak s/x/y/ f' "${wr}/w/f"
+  wt 'sed --in-place s/x/y/ f' "${wr}/w/f"
+  wt 'sed -i -f script.sed f' "${wr}/w/f"
+  wt 'sed -i s/x/y/ a b' "${wr}/w/a${nl2}${wr}/w/b"
+  wt 'perl -i.bak -pe s/a/b/ f' "${wr}/w/f"
+  wt 'perl -pi.bak -e s/a/b/ f' "${wr}/w/f"
+  wt 'perl -i script.pl f' "${wr}/w/f"
+  wt 'perl -ne print f' ''
+  wt 'perl -Mstrict -e 1 f' ''
+  wt 'perl -e "print 1" > x' "${wr}/w/x"
+  # cp and mv
+  wt 'cp -r a b dir/' "${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  wt 'cp a b dir' "${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  wt 'rm a 2>/dev/null' "${rv}/w/a"
+  wt 'cp -t dir a b' "${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  wt 'cp --target-directory=dir /x/a' "${wr}/w/dir/a"
+  wt 'mv -t dir a b' "${rv}/w/a${nl2}${rv}/w/b${nl2}${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  d="$(mktemp -d "$fresh/wt.XXXXXX")"; mkdir "$d/sub"
+  wt 'cp a.txt sub' "${wr}$d/sub/a.txt" "$d"
+  wt 'cp a.txt b.txt' "${wr}$d/b.txt" "$d"
+  wt "cp /tmp/a.txt $d/sub" "${wr}$d/sub/a.txt"
+  wt 'mv a.txt sub' "${rv}$d/a.txt${nl2}${wr}$d/sub/a.txt" "$d"
+  # rm
+  wt 'rm -rf -- a -b' "${rv}/w/a${nl2}${rv}/w/-b"
+  wt 'rm -r a b' "${rv}/w/a${nl2}${rv}/w/b"
+  # cd and unresolvable words
+  wt 'cd "$X" && echo x > rel' ''
+  wt 'cd "$X" && echo x > /tmp/abs' "${wr}/tmp/abs"
+  wt 'cd && echo x > y' "${wr}$HOME/y"
+  wt 'cd ~ && echo x > y' "${wr}$HOME/y"
+  wt 'cd - && echo x > y' "${wr}/w/y"
+  wt 'cd -P src && echo x > y' "${wr}/w/src/y"
+  wt 'cd .. && echo x > y' "${wr}/w/../y"
+  wt 'cd a; cd b; echo x > y' "${wr}/w/a/b/y"
+  wt 'echo x > $f' ''
+  wt 'echo x > "$f"' ''
+  wt "echo x > '\$f'" "${wr}/w/\$f"
+  wt 'echo x > `pwd`/f' ''
+  wt 'rm $f a' "${rv}/w/a"
+  wt 'cp $f dir/' ''
+  wt 'sed -i s/a/b/ "$f" g' "${wr}/w/g"
+}
 run_group() {  # name: run the group in a subshell, output and counters to files
   ( n=0; fail=0; "$1"; echo "$n $fail" > "$OUT/$1.rc" ) > "$OUT/$1.out" 2>&1 &
 }
 OUT="$TROOT/out"; mkdir "$OUT"
 groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_budgetb4 g_session g_commit1 g_commit2 g_commit3 g_commit4 g_secret g_ask1 g_ask2 g_ask3 g_fast"
+groups="$groups g_wtargets"   # coordinator-hands-off F3 parser, own line
 groups="$groups g_agents"   # coordinator-hands-off group, own line
 groups="$groups g_handoff"   # coordinator-hands-off F2, own line
 for g in $groups; do run_group $g; done
