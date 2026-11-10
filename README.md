@@ -8,7 +8,6 @@ Beta: you can install and use it, and it is still changing.
 
 Not built yet:
 
-- A handoff gate that stops the main thread from writing repo files itself (the spec is approved, the hook is not written).
 - The lane commands `/fix`, `/change` and `/build`.
 - A `qa` agent.
 - A `harness` command line tool.
@@ -19,6 +18,7 @@ Known limits:
 
 - The commit gate cannot see commands built from variables, or heredocs that run later.
 - The read gate does not count reads made with `<` or `$( )`.
+- The hand-off gate cannot see writes through interpreters (`python3 -c`, `node -e`), `git apply`, `patch`, targets held in variables, or writes inside `$( )`. It does not stop `rm` of any file except the two config paths.
 - I develop and test on macOS only.
 
 ## Install.
@@ -75,6 +75,8 @@ Guard
 - `hooks/read-gate.sh`: denies whole-file reads of large files (over 350 lines by default) and keeps a per-agent line budget of 350 distinct lines per file, across Read, `cat`, `head`, `tail`, `sed -n` and `awk`. The main thread also has a session budget of 3000 lines, after which it reads at most 40 lines at a time. The denial tells the model to ask a question with `lib/ask.sh` or to read a range.
 - `agents/reader.md`: a small read-only agent that answers one question about a file with line numbers.
 - `hooks/commit-gate.sh`: on `git commit`, refuses `--no-verify`, scans staged lines with gitleaks, runs your unit suite and requires a test change with a source change.
+- `hooks/handoff-gate.sh`: in a repo with a harness config, the main thread cannot write repo files with Edit, Write, MultiEdit, NotebookEdit or the common shell forms (`>`, `>>`, `tee`, `sed -i`, `perl -pi`, `cp`, `mv`). The denial tells it to dispatch the `coder` (or the `drafter` for specs). Dispatched agents are not blocked. `STATE.md` is allowed by default. `harness.toml` and `$IONIAN_HOME/harness/<repo>.toml` are protected from the main thread, even if the allow list names them. `[handoff] enabled = "false"` turns the gate off; only you should do that. `[handoff] allow = "STATE.md,notes/*.md"` is a comma-separated glob list that replaces the default.
+- `lib/write-targets.sh`: finds the files a shell command writes to, for the hand-off gate.
 - `lib/config.sh`: reads `harness.toml`.
 
 ## With Ionian Brain.
