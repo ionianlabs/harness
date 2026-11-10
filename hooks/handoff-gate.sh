@@ -39,14 +39,17 @@ top="${gitout%%$'\n'*}"; gdir="${gitout#*$'\n'}"
 [ -n "$top" ] && [ -n "$gdir" ] || exit 0
 
 case "$0" in */*) here="${0%/*}/.." ;; *) here=.. ;; esac   # the plugin root, without a process start
-cfg() { bash "$here/lib/config.sh" "$top" "$1" "$2"; }
-cfg --exists || exit 0
-[ "$(cfg handoff.enabled true)" = "false" ] && exit 0
+nl=$'\n'
+cfgout="$(bash "$here/lib/config.sh" "$top" --get handoff.enabled=true handoff.allow=STATE.md)" || exit 0   # status 1: no config
+cfg_enabled="${cfgout%%"$nl"*}"; cfg_allow="${cfgout#*"$nl"}"
+[ "$cfg_enabled" = "false" ] && exit 0
 
 logf="$gdir/harness/gate.log"
-logline() {  # path decision [note]
+logline() {  # path decision [note]: a newline or carriage return in a field would forge a log line
+  local cr=$'\r' l="$label" t="$tool" p="$1"
+  l="${l//$nl/ }"; l="${l//$cr/ }"; t="${t//$nl/ }"; t="${t//$cr/ }"; p="${p//$nl/ }"; p="${p//$cr/ }"
   [ -d "$gdir/harness" ] || mkdir -p "$gdir/harness" 2>/dev/null
-  printf '%s agent=%s tool=%s path=%s %s%s\n' "$(now)" "$label" "$tool" "$1" "$2" "${3:+ note=$3}" >> "$logf" 2>/dev/null
+  printf '%s agent=%s tool=%s path=%s %s%s\n' "$(now)" "$l" "$t" "$p" "$2" "${3:+ note=$3}" >> "$logf" 2>/dev/null
 }
 
 # norm <path> <base>: sets LEX (lexical absolute) and PHYS (longest existing parent resolved with pwd -P)
@@ -70,6 +73,7 @@ norm() {
 
 ihome="${IONIAN_HOME:-$HOME/Ionian}"
 case "$ihome" in "~"|"~/"*) ihome="$HOME${ihome#"~"}" ;; esac
+case "$ihome" in /*) ;; *) ihome="$PWD/$ihome" ;; esac   # a relative IONIAN_HOME is taken against the hook's working directory, as lib/config.sh does
 home_cfg="$ihome/harness/${top##*/}.toml"
 home_cfg_phys=""
 allow_loaded=""; allow_globs=()
@@ -82,10 +86,13 @@ judge() {
   if [ $intree = 1 ]; then SHOWN="$rel"; else SHOWN="$lx"; fi
   DEC=allowed
   [ -n "$agent_id" ] && return          # workers are logged, never denied
-  [ "$rel" = harness.toml ] && prot=1
+  # protected: the repo config or the home config, also through a symlink (-ef) or a different letter case
+  shopt -s nocasematch; [[ $rel == harness.toml ]] && prot=1; shopt -u nocasematch
+  [ $prot = 0 ] && [ -e "$ph" ] && [ "$ph" -ef "$top/harness.toml" ] && prot=1
   if [ $prot = 0 ]; then
     if [ -z "$home_cfg_phys" ]; then norm "$home_cfg" /; home_cfg_phys="$PHYS"; fi
-    [ "$ph" = "$home_cfg_phys" ] && prot=1
+    shopt -s nocasematch; [[ $ph == "$home_cfg_phys" ]] && prot=1; shopt -u nocasematch
+    [ $prot = 0 ] && [ -e "$ph" ] && [ -e "$home_cfg" ] && [ "$ph" -ef "$home_cfg" ] && prot=1
   fi
   if [ $prot = 1 ]; then DEC=DENIED; return; fi
   [ "$kind" = remove ] && return        # documented gap: rm of an ordinary file passes
@@ -93,7 +100,7 @@ judge() {
   [[ $rel == .git || $rel == .git/* ]] && return
   if [ -z "$allow_loaded" ]; then
     allow_loaded=1
-    IFS=, read -ra allow_globs <<<"$(cfg handoff.allow STATE.md)"
+    IFS=, read -ra allow_globs <<<"$cfg_allow"
   fi
   for g in "${allow_globs[@]}"; do
     g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"

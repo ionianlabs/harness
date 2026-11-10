@@ -1025,6 +1025,85 @@ EOF
   check "commit: plain commit --no-verify still denied"       2 $C '{"tool_name":"Bash","cwd":"'"$cr"'","tool_input":{"command":"git commit --no-verify -m x"}}'
   echo 'this is not json {' | rg; ok "read: non-JSON payload fails open" $?
 }
+g_config() {  # lib/config.sh --get mode
+  local d CF out rr nm
+  CF="$ROOT/lib/config.sh"; d="$(mktemp -d "$fresh/cg.XXXXXX")"
+  rr="$d/proj"; mkdir -p "$rr" "$d/ih/harness"; nm=proj
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.enabled=true handoff.allow=STATE.md 2>&1)"; rc=$?
+  [ "$rc" = 1 ] && [ -z "$out" ]; ok "config --get: no config file exits 1 and prints nothing" $?
+  printf '[handoff]\nenabled = "false"\n[test]\nunit = "u1"\n' > "$rr/harness.toml"
+  printf '[handoff]\nallow = "a,b"\nenabled = "yes"\n' > "$d/ih/harness/$nm.toml"
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.allow=STATE.md handoff.enabled=true test.unit=; echo x)"
+  [ "$out" = $'a,b\nfalse\nu1\nx' ]; ok "config --get: repo and home values come back in request order, the repo file first" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.nokey=dflt; echo x)"
+  [ "$out" = $'dflt\nx' ]; ok "config --get: a missing key prints its default" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.nokey= handoff.enabled=true; echo x)"
+  [ "$out" = $'\nfalse\nx' ]; ok "config --get: an empty default prints an empty line" $?
+  rm "$rr/harness.toml"
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.allow=STATE.md; echo x)"
+  [ "$out" = $'a,b\nx' ]; ok "config --get: the home file alone is enough" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$rr" --exists; ok "config --exists: unchanged with a home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" handoff.allow zz)"
+  [ "$out" = "a,b" ]; ok "config single key: unchanged" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/other" handoff.allow zz)"
+  [ "$out" = "zz" ]; ok "config single key: default for a repo with no file" $?
+}
+g_handoff6() {  # coordinator-hands-off review fixes
+  ho_setup
+  local ra rb pb th stub err2 t1 t2 line nm up px
+  # fix 1: case and symlink bypass of the protected config
+  ra="$(hrepo '[handoff]\nallow = "*"\n')"
+  hcase "fix1 Harness.toml under allow *" "$ra" Write "$(F Harness.toml)" 2 1
+  hcase "fix1 HARNESS.TOML under allow *" "$ra" Write "$(F HARNESS.TOML)" 2 1
+  ln -s harness.toml "$ra/hl"
+  hcase "fix1 symlink hl to harness.toml under allow *" "$ra" Write "$(F hl)" 2 1
+  hcase "fix1 a worker writes Harness.toml" "$ra" Write "$(F Harness.toml)" 0 1 a1 coder
+  rb="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$rb" init -q; nm="${rb##*/}"
+  mkdir "$hih/harness"; printf '[handoff]\nallow = "STATE.md"\n' > "$hih/harness/$nm.toml"
+  up="$(printf '%s' "$nm" | tr '[:lower:]' '[:upper:]')"
+  hcase "fix1 upper-cased home config name" "$rb" Write "$(F "$hih/harness/$up.toml")" 2 1
+  # fix 2: forged gate.log lines
+  hcase "fix2 newline in file_path adds one log line" "$r1" Write "$(F 'src/a\n12:00:00 agent=coder tool=Write path=x allowed')" 2 1
+  hlog "fix2 that line starts with the time and agent=" "$r1" 'agent=.*'
+  hcase "fix2 newline in agent_type adds one log line" "$r1" Write "$(F src/a)" 0 1 a1 'coder\n12:00:00 agent=main tool=Write path=x allowed'
+  hlog "fix2 the agent_type line starts with the time and agent=" "$r1" 'agent=coder 12:00:00 .*'
+  # fix 3: relative IONIAN_HOME is taken against the hook's working directory
+  pb="$(mktemp -d "$fresh/pb.XXXXXX")"; mkdir -p "$pb/repo" "$pb/ih/harness"; git -C "$pb/repo" init -q
+  printf '[handoff]\nallow = "STATE.md"\n' > "$pb/ih/harness/repo.toml"
+  err="$(printf '%s' "$(hp Edit "$(F "$pb/ih/harness/repo.toml")" "$pb/repo")" | (cd "$pb/repo" && IONIAN_HOME=../ih bash "$H" 2>&1 >/dev/null))"; rc=$?
+  ok "fix3 relative IONIAN_HOME: Edit of the home config exits 2" "$([ "$rc" = 2 ]; echo $?)"
+  # pins
+  hrun "$r1" "$(hp Write "$(F docs/designs/x.md)" "$r1")"
+  [ "$rc" = 2 ] && [ "$err" = 'Hand-off gate: the main thread does not write files in the repo (docs/designs/x.md). Dispatch the "ionian-harness:drafter" agent with a brief for this spec, then run the spec-review skill on the result.' ]; ok "pin: denial text (a) byte for byte" $?
+  hrun "$r1" "$(hp Write "$(F src/app.py)" "$r1")"
+  [ "$rc" = 2 ] && [ "$err" = 'Hand-off gate: the main thread does not write files in the repo (src/app.py). Dispatch the "ionian-harness:coder" agent with a brief holding the goal, the files, the acceptance checks and the test command. When it returns, dispatch "ionian-harness:reviewer" on the resulting commit, then compare both reports with the user'"'"'s requirements before you report.' ]; ok "pin: denial text (b) byte for byte" $?
+  stub="$(mktemp -d "$fresh/st.XXXXXX")"; mkdir "$stub/hooks" "$stub/lib"
+  cp "$ROOT/hooks/handoff-gate.sh" "$stub/hooks/"; cp "$ROOT/lib/config.sh" "$stub/lib/"
+  printf 'write_targets() { printf "write\\t%%s\\nwrite\\t%%s\\n" "$STUB_A" "$STUB_B"; }\n' > "$stub/lib/write-targets.sh"
+  sr() {  # stub-a stub-b: a Bash command through the gate with the stub parser; sets rc, err
+    err="$(printf '%s' "$(hp Bash '{"command":"echo x > y"}' "$r1")" | (cd "$r1" && STUB_A="$1" STUB_B="$2" IONIAN_HOME="$hih" bash "$stub/hooks/handoff-gate.sh" 2>&1 >/dev/null))"; rc=$?
+  }
+  sr STATE.md /tmp/o
+  [ "$rc" = 0 ]; ok "pin: two allowed targets exit 0" $?
+  hlog "pin: the first target is logged when allowed" "$r1" 'agent=main tool=Bash path=STATE\.md allowed'
+  sr /tmp/o src/app.py
+  [ "$rc" = 2 ] && [[ $err == *"(src/app.py)"* ]]; ok "pin: the denial names the denied second target" $?
+  hlog "pin: the log names the denied second target" "$r1" 'agent=main tool=Bash path=src/app\.py DENIED'
+  hrun "$r1" "$(hp Write "$(F src/app.py)" "")"
+  [ "$rc" = 0 ]; ok "pin: an empty cwd exits 0" $?
+  hlog "pin: an empty cwd logs note=no-cwd" "$r1" 'agent=main tool=Write path=- allowed note=no-cwd'
+  th="$(mktemp -d "$fresh/th.XXXXXX")"
+  err="$(printf '%s' "$(hp Write "$(F '~/n.txt')" "$r1")" | (cd "$r1" && HOME="$th" IONIAN_HOME="$hih" bash "$H" 2>&1 >/dev/null))"; rc=$?
+  [ "$rc" = 0 ]; ok "pin: ~/ file_path resolves under HOME and exits 0" $?
+  line=""; while IFS= read -r px; do line="$px"; done < "$r1/.git/harness/gate.log"
+  [[ $line == *" agent=main tool=Write path=$th/n.txt allowed" ]]; ok "pin: ~/ file_path is logged as the absolute path under HOME" $?
+  hcase "pin: the work-tree root is denied" "$r1" Write "$(F .)" 2 1
+  hlog "pin: the work-tree root logs path=." "$r1" 'agent=main tool=Write path=\. DENIED'
+  hcase "pin: enabled = no leaves the gate on" "$(hrepo '[handoff]\nenabled = "no"\n')" Write "$(F src/app.py)" 2 1
+  hcase "pin: enabled = False leaves the gate on" "$(hrepo '[handoff]\nenabled = "False"\n')" Write "$(F src/app.py)" 2 1
+  t1="$(jq -r '.hooks.PreToolUse[].hooks[].command | select(contains("handoff-gate"))' "$ROOT/hooks/hooks.json")"
+  [ "$t1" = 'bash -n "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh" 2>/dev/null || exit 0; bash "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh"' ]; ok "pin: hooks.json hand-off command string" $?
+}
 g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   local vb va tb wr rv nl2 err d got
   vb="$(compgen -v)"
@@ -1191,7 +1270,7 @@ OUT="$TROOT/out"; mkdir "$OUT"
 groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_budgetb4 g_session g_commit1 g_commit2 g_commit3 g_commit4 g_secret g_ask1 g_ask2 g_ask3 g_fast"
 groups="$groups g_wtargets"   # coordinator-hands-off F3 parser, own line
 groups="$groups g_agents"   # coordinator-hands-off group, own line
-groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
+groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
 for g in $groups; do run_group $g; done
 wait
 total=0
