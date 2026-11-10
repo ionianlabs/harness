@@ -782,6 +782,138 @@ g_agents() {  # coordinator-hands-off F1, F4, F5: agent files and skill texts
   has_all "skills/spec-review (F5)" skills/spec-review/SKILL.md 'ionian-harness:drafter' 'fix list' 'Status: reviewed' 'Status: approved' 'verbatim' 'never into a reviewer dispatch' 'If the drafter cannot be dispatched, tell the user and stop.' 'findings 4, fixed 3, rejected 1'
   ! grep -qP '\x{2013}|\x{2014}' agents/coder.md agents/reviewer.md agents/drafter.md skills/*/SKILL.md 2>/dev/null; ok "agents and skills: no em or en dashes" $?
 }
+g_handoff() {  # coordinator-hands-off F2: hand-off gate
+  local H="$ROOT/hooks/handoff-gate.sh" hih hd rc err NONE='@@none@@'
+  local r1 r2 r3 r4 r5 r6 r7 r8 rf nr lk hi tp nj p t
+  hih="$(mktemp -d "$fresh/hi.XXXXXX")"
+  hp() {  # tool, tool_input json, cwd, agent_id, agent_type
+    # plain printf: the values are fixed fixture strings, and a process start is what costs time here
+    printf '{"tool_name":"%s","cwd":"%s","tool_input":%s%s}' "$1" "$3" "$2" "${4:+,\"agent_id\":\"$4\",\"agent_type\":\"$5\"}"
+  }
+  hrun() {  # repo, payload; the hook runs inside the repo, so its fallback log lands there
+    err="$(printf '%s' "$2" | (cd "$1" && IONIAN_HOME="$hih" bash "$H" 2>&1 >/dev/null))"; rc=$?
+  }
+  hlines() { local c=0 x; if [ -f "$1/.git/harness/gate.log" ]; then while IFS= read -r x; do c=$((c+1)); done < "$1/.git/harness/gate.log"; fi; echo $c; }
+  hcase() {  # name repo tool input want_rc want_lines [agent_id agent_type cwd]
+    local b a; b="$(hlines "$2")"
+    hrun "$2" "$(hp "$3" "$4" "${9:-$2}" "$7" "$8")"
+    a="$(hlines "$2")"
+    [ "$rc" = "$5" ] && [ $((a-b)) = "$6" ]; ok "handoff: $1 (exit $5, $6 log line)" $?
+  }
+  hlog() {  # name repo regex-of-the-line-after-the-time
+    local l="" x pat; while IFS= read -r x; do l="$x"; done < "$2/.git/harness/gate.log" 2>/dev/null; pat="^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] $3\$"
+    [[ $l =~ $pat ]]; ok "$1" $?
+  }
+  hrepo() {  # extra harness.toml text; prints the repo dir
+    local d; d="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$d" init -q; mkdir -p "$d/src"
+    printf '[test]\nunit = "true"\n%b' "$1" > "$d/harness.toml"; echo "$d"
+  }
+  r1="$(hrepo "")"; r2="$(hrepo '[handoff]\nallow = "STATE.md,notes/*.md"\n')"; r3="$(hrepo '[handoff]\nallow = " STATE.md , notes/*.md "\n')"
+  r4="$(hrepo '[handoff]\nallow = "notes/*.md"\n')"; r5="$(hrepo '[handoff]\nenabled = "false"\n')"; r6="$(hrepo '[handoff]\nallow = "harness.toml"\n')"
+  F() { printf '{"file_path":"%s"}' "$1"; }
+
+  # F2.1 to F2.4, F2.13 (one line per decision)
+  hcase "F2.1 Write src/app.py" "$r1" Write "$(F src/app.py)" 2 1
+  mcheck "handoff: F2.1 stderr names the coder" "$err" coder "$NONE"
+  hlog "handoff: F2.13 denied line form" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  hcase "F2.2 Edit docs/designs/x.md" "$r1" Edit "$(F docs/designs/x.md)" 2 1
+  mcheck "handoff: F2.2 stderr names the drafter and not the coder" "$err" drafter coder
+  hcase "F2.3 NotebookEdit analysis/n.ipynb" "$r1" NotebookEdit '{"notebook_path":"analysis/n.ipynb"}' 2 1
+  mcheck "handoff: F2.3 stderr names the coder" "$err" coder "$NONE"
+  hlog "handoff: F2.3 log path is the notebook" "$r1" 'agent=main tool=NotebookEdit path=analysis/n\.ipynb DENIED'
+  hcase "F2.4 Write STATE.md under the default allow" "$r1" Write "$(F STATE.md)" 0 1
+  hlog "handoff: F2.13 allowed line form" "$r1" 'agent=main tool=Write path=STATE\.md allowed'
+  # F2.5, F2.15, F2.20 allow lists
+  hcase "F2.5 allow glob notes/*.md matches" "$r2" Write "$(F notes/today.md)" 0 1
+  hcase "F2.5 allow set, src/app.py still denied" "$r2" Write "$(F src/app.py)" 2 1
+  hcase "F2.15 a set allow replaces the default" "$r4" Write "$(F STATE.md)" 2 1
+  hcase "F2.20 allow globs are trimmed" "$r3" Write "$(F STATE.md)" 0 1
+  # F2.6 workers
+  hcase "F2.6 prefixed coder writes src/app.py" "$r1" Write "$(F src/app.py)" 0 1 a1 ionian-harness:coder
+  hlog "handoff: F2.6 worker log carries the raw agent_type" "$r1" 'agent=ionian-harness:coder tool=Write path=src/app\.py allowed'
+  hcase "F2.6 bare drafter writes docs/designs/x.md" "$r1" Write "$(F docs/designs/x.md)" 0 1 a2 drafter
+  hlog "handoff: F2.6 bare worker log" "$r1" 'agent=drafter tool=Write path=docs/designs/x\.md allowed'
+  # F2.7, F2.8, F2.16 outside the tree and .git
+  hcase "F2.7 /tmp/scratch.txt is outside the tree" "$r1" Write "$(F /tmp/scratch.txt)" 0 1
+  hlog "handoff: F2.16 outside-tree target is logged absolute and lexical" "$r1" 'agent=main tool=Write path=/tmp/scratch\.txt allowed'
+  hcase "F2.8 .git/info/exclude by absolute path" "$r1" Write "$(F "$r1/.git/info/exclude")" 0 1
+  hlog "handoff: F2.8 log path is relative to the tree" "$r1" 'agent=main tool=Write path=\.git/info/exclude allowed'
+  # F2.9 normalisation, F2.14 relative to cwd, F2.16 MultiEdit, F2.19 symlink
+  hcase "F2.9 ./src/../src/app.py" "$r1" Write "$(F ./src/../src/app.py)" 2 1
+  hlog "handoff: F2.9 normalised log path" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  hcase "F2.9 absolute path of src/app.py" "$r1" Write "$(F "$r1/src/app.py")" 2 1
+  hcase "F2.14 relative path against cwd src" "$r1" Write "$(F app.py)" 2 1 "" "" "$r1/src"
+  hlog "handoff: F2.14 log path is relative to the tree" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  hcase "F2.16 MultiEdit src/app.py" "$r1" MultiEdit "$(F src/app.py)" 2 1
+  lk="$fresh/link.$$"; ln -s "$r1" "$lk"
+  hcase "F2.19 repo opened through a symlink" "$r1" Write "$(F "$lk/src/app.py")" 2 1 "" "" "$lk"
+  hlog "handoff: F2.19 log path is relative to the physical tree" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  # F2.21, F2.22 protected config
+  hcase "F2.21 Write harness.toml" "$r1" Write "$(F harness.toml)" 2 1
+  mcheck "handoff: F2.21 stderr names the coder" "$err" coder "$NONE"
+  hcase "F2.21 harness.toml stays denied when listed in allow" "$r6" Write "$(F harness.toml)" 2 1
+  mcheck "handoff: F2.21 stderr names the coder with allow" "$err" coder "$NONE"
+  hcase "F2.22 worker writes harness.toml" "$r1" Write "$(F harness.toml)" 0 1 a1 coder
+  r8="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$r8" init -q; hi="$(mktemp -d "$fresh/hi.XXXXXX")"; mkdir "$hi/harness"; printf '[handoff]\nallow = "STATE.md"\n' > "$hi/harness/$(basename "$r8").toml"
+  hih="$hi"; hcase "F2.22 Edit of the home config" "$r8" Edit "$(F "$hi/harness/$(basename "$r8").toml")" 2 1
+  hlog "handoff: F2.22 log path is the absolute config path" "$r8" "agent=main tool=Edit path=$hi/harness/$(basename "$r8")\\.toml DENIED"
+  mcheck "handoff: F2.22 stderr names the coder" "$err" coder "$NONE"
+  hih="$(mktemp -d "$fresh/hi.XXXXXX")"
+  # F2.10, F2.11, F2.18 nothing logged
+  hcase "F2.10 enabled = false" "$r5" Write "$(F src/app.py)" 0 0
+  [ ! -e "$r5/.git/harness/gate.log" ]; ok "handoff: F2.10 no gate.log" $?
+  r7="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$r7" init -q
+  hcase "F2.11 no harness config" "$r7" Write "$(F src/app.py)" 0 0
+  [ ! -e "$r7/.git/harness/gate.log" ]; ok "handoff: F2.11 no gate.log created" $?
+  nr="$(mktemp -d "$fresh/n.XXXXXX")"
+  hcase "F2.18 cwd outside any repo" "$r1" Write "$(F src/app.py)" 0 0 "" "" "$nr"
+  # F2.12, F2.17 fail-open lines
+  rf="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$rf" init -q
+  hrun "$rf" 'not json'; [ "$rc" = 0 ]; ok "handoff: F2.12 unparseable stdin exits 0" $?
+  hlog "handoff: F2.12 unparseable line" "$rf" 'agent=unknown tool=unknown path=- allowed note=unparseable'
+  nj="$(mktemp -d "$fresh/nj.XXXXXX")"; for t in bash git date mkdir dirname cat; do p="$(command -v $t)"; [ -n "$p" ] && ln -s "$p" "$nj/$t"; done
+  printf '%s' "$(hp Write "$(F src/app.py)" "$rf" "" "")" | (cd "$rf" && PATH="$nj" "$nj/bash" "$H" >/dev/null 2>&1); rc=$?
+  [ "$rc" = 0 ]; ok "handoff: F2.12 no jq exits 0" $?
+  hlog "handoff: F2.12 no-jq line" "$rf" 'agent=unknown tool=unknown path=- allowed note=no-jq'
+  hcase "F2.12 Write with no path key" "$r1" Write '{}' 0 1
+  hlog "handoff: F2.12 no-path line" "$r1" 'agent=main tool=Write path=- allowed note=no-path'
+  hrun "$r7" '{"tool_name":"Write","tool_input":{"file_path":"src/app.py"}}'; [ "$rc" = 0 ]; ok "handoff: F2.17 missing cwd exits 0" $?
+  hlog "handoff: F2.17 no-cwd line, no config check" "$r7" 'agent=main tool=Write path=- allowed note=no-cwd'
+  hrun "$rf" '{"tool_name":"Edit","cwd":42,"tool_input":{"file_path":"src/app.py"}}'; [ "$rc" = 0 ]; ok "handoff: F2.17 non-string cwd exits 0" $?
+  hlog "handoff: F2.17 non-string cwd line" "$rf" 'agent=main tool=Edit path=- allowed note=no-cwd'
+
+  # Bash plumbing against a stub parser (the real lib/write-targets.sh is tested elsewhere)
+  tp="$(mktemp -d "$fresh/tp.XXXXXX")"; mkdir "$tp/hooks" "$tp/lib"; cp "$ROOT/hooks/handoff-gate.sh" "$tp/hooks/"; cp "$ROOT/lib/config.sh" "$tp/lib/"
+  H="$tp/hooks/handoff-gate.sh"
+  stub() {  # kind path [kind path ...]: the stub parser prints these targets
+    { echo 'write_targets() {'; while [ $# -ge 2 ]; do echo "  printf '%s\\t%s\\n' '$1' '$2'"; shift 2; done; echo '  return 0'; echo '}'; } > "$tp/lib/write-targets.sh"
+  }
+  B() { printf '{"command":"%s"}' "$1"; }
+  stub write "$r1/src/app.py"
+  hcase "Bash main sed -i on src/app.py" "$r1" Bash "$(B 'sed -i x src/app.py')" 2 1
+  mcheck "handoff: Bash denial names the coder" "$err" coder "$NONE"
+  hlog "handoff: Bash denied line" "$r1" 'agent=main tool=Bash path=src/app\.py DENIED'
+  hcase "Bash worker sed -i on src/app.py" "$r1" Bash "$(B 'sed -i x src/app.py')" 0 1 a1 coder
+  hlog "handoff: Bash worker line logs the target" "$r1" 'agent=coder tool=Bash path=src/app\.py allowed'
+  stub remove "$r1/src/app.py"
+  hcase "Bash rm of an ordinary file passes" "$r1" Bash "$(B 'rm src/app.py')" 0 1
+  stub remove "$r1/harness.toml"
+  hcase "Bash rm harness.toml is denied" "$r1" Bash "$(B 'rm harness.toml')" 2 1
+  stub write "$r1/STATE.md"
+  hcase "Bash write to STATE.md under the default allow" "$r1" Bash "$(B 'echo x > STATE.md')" 0 1
+  hlog "handoff: Bash allowed line logs the matched target" "$r1" 'agent=main tool=Bash path=STATE\.md allowed'
+  stub write "$r1/STATE.md" write "$r1/src/app.py"
+  hcase "Bash first denied target decides" "$r1" Bash "$(B 'tee STATE.md src/app.py')" 2 1
+  hlog "handoff: Bash log shows the denied target, not the first" "$r1" 'agent=main tool=Bash path=src/app\.py DENIED'
+  stub
+  hcase "Bash with no target" "$r1" Bash "$(B 'echo hi > /dev/null')" 0 1
+  hlog "handoff: Bash no target logs path=-" "$r1" 'agent=main tool=Bash path=- allowed'
+  hcase "Bash command without a trigger word is not logged" "$r1" Bash "$(B 'ls -la')" 0 0
+  rm "$tp/lib/write-targets.sh"
+  hcase "Bash with the parser library missing" "$r1" Bash "$(B 'sed -i x src/app.py')" 0 1
+  hlog "handoff: Bash without the parser logs path=-" "$r1" 'agent=main tool=Bash path=- allowed'
+  jq -e '.hooks.PreToolUse | map(.matcher) | index("Edit|Write|MultiEdit|NotebookEdit|Bash") != null' "$ROOT/hooks/hooks.json" >/dev/null; ok "handoff: hooks.json has the PreToolUse entry" $?
+}
 g_fast() {  # fast paths of the read gate: commands it does not judge, awkward payloads, non-JSON
   local fr p nasty
   fr="$(mktemp -d "$fresh/f.XXXXXX")"; git -C "$fr" init -q
@@ -825,6 +957,7 @@ run_group() {  # name: run the group in a subshell, output and counters to files
 OUT="$TROOT/out"; mkdir "$OUT"
 groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_budgetb4 g_session g_commit1 g_commit2 g_commit3 g_commit4 g_secret g_ask1 g_ask2 g_ask3 g_fast"
 groups="$groups g_agents"   # coordinator-hands-off group, own line
+groups="$groups g_handoff"   # coordinator-hands-off F2, own line
 for g in $groups; do run_group $g; done
 wait
 total=0
