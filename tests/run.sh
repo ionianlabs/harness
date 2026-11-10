@@ -1047,6 +1047,25 @@ g_config() {  # lib/config.sh --get mode
   [ "$out" = "a,b" ]; ok "config single key: unchanged" $?
   out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/other" handoff.allow zz)"
   [ "$out" = "zz" ]; ok "config single key: default for a repo with no file" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$rr//" --exists; ok "config --exists: two trailing slashes still find the home file" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$rr/" --exists; ok "config --exists: one trailing slash still finds the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr//" handoff.allow zz)"
+  [ "$out" = "a,b" ]; ok "config single key: two trailing slashes still find the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr/" --get handoff.allow=x)"
+  [ "$out" = "a,b" ]; ok "config --get: one trailing slash still finds the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr//" --get handoff.allow=x)"
+  [ "$out" = "a,b" ]; ok "config --get: two trailing slashes still find the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get x.y=a=b; echo x)"
+  [ "$out" = $'a=b\nx' ]; ok "config --get: a default holding = comes back whole" $?
+  mkdir -p "$d/my proj"
+  printf '[s]\nsp = "two words here"\nhs = "a#b" # note\n' > "$d/ih/harness/my proj.toml"
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj/" --get s.sp= s.hs=; echo x)"
+  [ "$out" = $'two words here\na#b\nx' ]; ok "config --get: values with spaces and a # inside quotes, repo name with a space, trailing slash" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj/" s.sp zz; echo x)"
+  [ "$out" = $'two words here\nx' ]; ok "config single key: value with spaces, repo name with a space, trailing slash" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj" s.hs zz; echo x)"
+  [ "$out" = $'a#b\nx' ]; ok "config single key: a # inside quotes" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj/" --exists; ok "config --exists: repo name with a space and a trailing slash" $?
 }
 g_handoff6() {  # coordinator-hands-off review fixes
   ho_setup
@@ -1097,6 +1116,8 @@ g_handoff6() {  # coordinator-hands-off review fixes
   [ "$rc" = 0 ]; ok "pin: ~/ file_path resolves under HOME and exits 0" $?
   line=""; while IFS= read -r px; do line="$px"; done < "$r1/.git/harness/gate.log"
   [[ $line == *" agent=main tool=Write path=$th/n.txt allowed" ]]; ok "pin: ~/ file_path is logged as the absolute path under HOME" $?
+  hrun "$r1" "$(hp Write "$(F 'src/a\nb')" "$r1")"
+  [ "$rc" = 2 ] && [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ]; ok "fix7 a newline in a denied path leaves a one-line denial" $?
   hcase "pin: the work-tree root is denied" "$r1" Write "$(F .)" 2 1
   hlog "pin: the work-tree root logs path=." "$r1" 'agent=main tool=Write path=\. DENIED'
   hcase "pin: enabled = no leaves the gate on" "$(hrepo '[handoff]\nenabled = "no"\n')" Write "$(F src/app.py)" 2 1
@@ -1105,7 +1126,7 @@ g_handoff6() {  # coordinator-hands-off review fixes
   [ "$t1" = 'bash -n "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh" 2>/dev/null || exit 0; bash "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh"' ]; ok "pin: hooks.json hand-off command string" $?
 }
 g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
-  local vb va tb wr rv nl2 err d got
+  local vb va tb wr rv nl2 err d got lw
   vb="$(compgen -v)"
   . "$ROOT/lib/write-targets.sh"
   va="$(compgen -v)"
@@ -1280,7 +1301,7 @@ g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   wt 'env -i sed -i s/a/b/ f' "${wr}/w/f"
   wt 'sudo -E -u root sed -i s/a/b/ f' "${wr}/w/f"
   wt 'env -u PATH A=1 rm x' "${rv}/w/x"
-  wt 'env -C /tmp rm x' ''
+  wt 'env -C /tmp rm x' "${rv}/tmp/x"
   wt '(cd /tmp && true); echo x > out' "${wr}/w/out"
   wt '(cd src && echo a > in1); echo b > in2' "${wr}/w/src/in1${nl2}${wr}/w/in2"
   wt '{ cd src; echo x > o; }' "${wr}/w/src/o"
@@ -1294,6 +1315,25 @@ g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   wt 'cp -T a b' "${wr}/w/b"
   wt 'cp -T a /tmp' "${wr}/tmp"
   wt "echo x > \"a\\${nl2}b\"" "${wr}/w/ab"
+  # review round 2
+  wt '/usr/bin/env tee f' "${wr}/w/f"
+  wt '/usr/bin/sudo /bin/tee f' "${wr}/w/f"
+  wt 'time -p rm x' "${rv}/w/x"
+  wt 'env -C /repo tee harness.toml' "${wr}/repo/harness.toml"
+  wt 'env --chdir=/repo tee f' "${wr}/repo/f"
+  wt 'env --chdir /repo tee f' "${wr}/repo/f"
+  wt 'env -C/repo tee f' "${wr}/repo/f"
+  wt 'env -C sub tee f; tee g' "${wr}/w/sub/f${nl2}${wr}/w/g"
+  wt 'sudo -D /tmp rm x' "${rv}/tmp/x"
+  wt 'env -C "$D" tee f' ''
+  wt 'eval "cd s"; tee f' "${wr}/w/s/f"
+  wt 'bash -c "cd s"; tee f' "${wr}/w/f"
+  lw="$(printf 'a%.0s' $(seq 1 10000))"
+  got="$(write_targets /w "echo $lw > f")"; [ "$got" = "${wr}/w/f" ]; ok "wtargets: a 10000-character command still parses" $?
+  lw="$(printf 'a%.0s' $(seq 1 100001))"
+  got="$(write_targets /w "echo $lw > f")"; [ -z "$got" ]; ok "wtargets: a command over 100000 characters gives no targets" $?
+  wt 'echo x > café.txt' "${wr}/w/café.txt"
+  ( unset LC_ALL; write_targets /w 'echo x > f' >/dev/null; [ -z "${LC_ALL+x}" ] ); ok "wtargets: LC_ALL does not leak" $?
 }
 run_group() {  # name: run the group in a subshell, output and counters to files
   ( n=0; fail=0; "$1"; echo "$n $fail" > "$OUT/$1.rc" ) > "$OUT/$1.out" 2>&1 &

@@ -111,10 +111,11 @@ judge() {
 }
 
 deny() {  # shown path
+  local sp=${1//$'\n'/ }; sp=${sp//$'\r'/ }
   if [[ $1 == docs/designs/* ]]; then
-    echo "Hand-off gate: the main thread does not write files in the repo ($1). Dispatch the \"ionian-harness:drafter\" agent with a brief for this spec, then run the spec-review skill on the result." >&2
+    echo "Hand-off gate: the main thread does not write files in the repo ($sp). Dispatch the \"ionian-harness:drafter\" agent with a brief for this spec, then run the spec-review skill on the result." >&2
   else
-    echo "Hand-off gate: the main thread does not write files in the repo ($1). Dispatch the \"ionian-harness:coder\" agent with a brief holding the goal, the files, the acceptance checks and the test command. When it returns, dispatch \"ionian-harness:reviewer\" on the resulting commit, then compare both reports with the user's requirements before you report." >&2
+    echo "Hand-off gate: the main thread does not write files in the repo ($sp). Dispatch the \"ionian-harness:coder\" agent with a brief holding the goal, the files, the acceptance checks and the test command. When it returns, dispatch \"ionian-harness:reviewer\" on the resulting commit, then compare both reports with the user's requirements before you report." >&2
   fi
   exit 2
 }

@@ -42,6 +42,7 @@ _wt_pclose() {  # start (just after an opening paren): set pc to the matching cl
 
 _wt_push() {  # text, kind (w word, r write redirect, i input, h heredoc, s separator, g grouping), unresolvable
   T[nt]=$1; K[nt]=$2; U[nt]=$3; nt=$((nt+1))
+  case "$2" in s|g) if [ "$nt" -ge 16 ]; then _wt_consume; fi ;; esac
 }
 
 _wt_flush() {  # end the word in progress
@@ -74,9 +75,21 @@ _wt_heredocs() {  # at a newline: skip the lines of every pending heredoc
 }
 
 _wt_tokenise() {
-  local c nxt j op kind
+  local c nxt j op kind run re='^[A-Za-z0-9_./,:=+@%-]+'
   while [ "$i" -lt "$n" ]; do
+    if [ "$i" -ge 512 ]; then s=${s:$i}; n=${#s}; i=0; fi   # indexing costs O(i) in bash 3.2: keep i small
     c=${s:$i:1}
+    case "$c" in
+      [A-Za-z0-9_./,:=+@%-])   # a run of ordinary characters at once
+        nxt=${s:$((i+1)):1}
+        case "$nxt" in
+          [A-Za-z0-9_./,:=+@%-]) [[ ${s:$i:256} =~ $re ]]; run=${BASH_REMATCH[0]} ;;
+          *) run=$c ;;
+        esac
+        w="$w$run"; has=1; i=$((i+${#run}))
+        case "$run" in *[!0-9]*) wdig=0 ;; esac
+        continue ;;
+    esac
     case "$c" in
       ' '|"$tab") _wt_flush ;;
       "$nl") _wt_flush; _wt_push '' s 0; i=$((i+1))
@@ -392,8 +405,8 @@ _wt_wrapopts() {  # sudo or env, set b to the first word after the options of th
     t=${CW[$b]}
     case "$t" in
       --) b=$((b+1)); return 0 ;;
-      --chdir=*) if [ "$1" = env ]; then envc=1; fi; b=$((b+1)) ;;
-      --chdir) if [ "$1" = env ]; then envc=1; b=$((b+2)); else b=$((b+1)); fi ;;
+      --chdir=*) if [ "$1" = env ]; then envc=1; envd=${t#--chdir=}; envdu=${CU[$b]}; fi; b=$((b+1)) ;;
+      --chdir) if [ "$1" = env ]; then envc=1; envd=${CW[$((b+1))]-}; envdu=${CU[$((b+1))]-1}; b=$((b+2)); else b=$((b+1)); fi ;;
       --unset|--user|--group|--other-user|--host|--prompt|--role|--type|--close-from) b=$((b+2)) ;;
       --*) b=$((b+1)) ;;
       -?*) rest=${t:1}; step=1
@@ -401,8 +414,12 @@ _wt_wrapopts() {  # sudo or env, set b to the first word after the options of th
              c=${rest:0:1}; rest=${rest:1}
              case "$flags" in *"$c"*) continue ;; esac
              case "$vals" in
-               *"$c"*) if { [ "$1" = env ] && [ "$c" = C ]; } || { [ "$1" = sudo ] && [ "$c" = D ]; }; then envc=1; fi
-                       if [ -z "$rest" ]; then step=2; fi
+               *"$c"*) if [ -z "$rest" ]; then step=2; fi
+                       if { [ "$1" = env ] && [ "$c" = C ]; } || { [ "$1" = sudo ] && [ "$c" = D ]; }; then
+                         envc=1
+                         if [ -n "$rest" ]; then envd=$rest; envdu=${CU[$b]}
+                         else envd=${CW[$((b+1))]-}; envdu=${CU[$((b+1))]-1}; fi
+                       fi
                        break ;;
              esac
            done
@@ -414,9 +431,10 @@ _wt_wrapopts() {  # sudo or env, set b to the first word after the options of th
 
 _wt_sub() {  # a command string run by a nested shell: parse it with the effective cwd, at most 2 levels
   local sc=
-  [ "$depth" -lt 2 ] || return 0
+  [ "$depth" -lt 2 ] || return 1
   if [ "$cwdok" = 1 ]; then sc=$cwd; fi
   _wt_main "$sc" "$1" $((depth+1))
+  return 0
 }
 
 _wt_shc() {  # first argument index of bash, sh, zsh or dash: find -c and parse its string
@@ -440,17 +458,26 @@ _wt_shc() {  # first argument index of bash, sh, zsh or dash: find -c and parse 
 _wt_eval() {  # first argument index: the remaining words joined are one command line
   local a=$1 str=
   while [ "$a" -lt "$cn" ]; do str="$str ${CW[$a]}"; a=$((a+1)); done
-  _wt_sub "$str"
+  _wt_sub "$str" && { cwd=$rcwd; cwdok=$rok; }   # eval runs in this shell: its cd carries out
+  return 0
 }
 
 _wt_cmd() {  # run the collected command words CW[0..cn-1]
-  local b=0 w1 nm name envc=0 savok
+  local b=0 w1 bn nm name envc=0 envd= envdu=1 savok savcwd
   while [ "$b" -lt "$cn" ]; do
     w1=${CW[$b]}
-    case "$w1" in
+    bn=$w1
+    case "$w1" in *=*) ;; *) bn=${w1##*/} ;; esac   # wrappers may be given by path
+    case "$bn" in
       sudo) b=$((b+1)); _wt_wrapopts sudo; continue ;;
       env) b=$((b+1)); _wt_wrapopts env; continue ;;
-      command|builtin|exec|nohup|time|'{'|'!'|if|then|else|elif|do|while|until) b=$((b+1)); continue ;;
+      time) b=$((b+1))
+            while [ "$b" -lt "$cn" ] && [ "${CW[$b]}" = -p ]; do b=$((b+1)); done
+            continue ;;
+      command|builtin|exec|nohup) b=$((b+1)); continue ;;
+    esac
+    case "$w1" in
+      '{'|'!'|if|then|else|elif|do|while|until) b=$((b+1)); continue ;;
     esac
     nm=${w1%%=*}
     if [ "$nm" != "$w1" ] && [ -n "$nm" ]; then
@@ -462,8 +489,12 @@ _wt_cmd() {  # run the collected command words CW[0..cn-1]
   [ "$b" -lt "$cn" ] || return 0
   [ "${CU[$b]}" = 1 ] && return 0
   name=${CW[$b]##*/}
-  savok=$cwdok
-  if [ "$envc" = 1 ]; then cwdok=0; fi
+  savok=$cwdok; savcwd=$cwd
+  if [ "$envc" = 1 ]; then
+    res=
+    if [ "$envdu" != 1 ] && [ -n "$envd" ]; then _wt_abs "$envd"; fi
+    if [ -n "$res" ]; then cwd=$res; cwdok=1; else cwdok=0; fi
+  fi
   case "$name" in
     cd) _wt_cd $((b+1)) ;;
     sed|gsed) _wt_sed $((b+1)) ;;
@@ -475,21 +506,11 @@ _wt_cmd() {  # run the collected command words CW[0..cn-1]
     bash|sh|zsh|dash) _wt_shc $((b+1)) ;;
     eval) _wt_eval $((b+1)) ;;
   esac
-  if [ "$envc" = 1 ]; then cwdok=$savok; fi
+  if [ "$envc" = 1 ]; then cwdok=$savok; cwd=$savcwd; fi
   return 0
 }
 
-_wt_main() {
-  local s=$2 n i=0 w='' has=0 unres=0 wdig=1 bad=0 pc=0 nt=0 nh=0 k=0 cn=0 res=
-  local cwd=$1 cwdok=0 tab nl depth=${3-0} sp=0
-  local -a T K U HD HDd CW CU SC SO
-  T=(); K=(); U=(); HD=(); HDd=(); CW=(); CU=(); SC=(); SO=()
-  tab=$'\t'
-  nl=$'\n'
-  n=${#s}
-  if [ -n "$cwd" ]; then cwdok=1; fi
-  case "$cwd" in *"$nl"*) cwdok=0 ;; esac
-  _wt_tokenise
+_wt_consume() {  # run the tokens T[k..nt-1]; called at the end, and mid-stream at a separator (bash 3.2 arrays are lists)
   while [ "$k" -lt "$nt" ]; do
     case "${K[$k]}" in
       w) CW[cn]=${T[$k]}; CU[cn]=${U[$k]}; cn=$((cn+1)) ;;
@@ -505,11 +526,30 @@ _wt_main() {
     esac
     k=$((k+1))
   done
+  T=(); K=(); U=(); nt=0; k=0
+}
+
+_wt_main() {
+  local s=$2 n i=0 w='' has=0 unres=0 wdig=1 bad=0 pc=0 nt=0 nh=0 k=0 cn=0 res=
+  local cwd=$1 cwdok=0 tab nl depth=${3-0} sp=0
+  local -a T K U HD HDd CW CU SC SO
+  T=(); K=(); U=(); HD=(); HDd=(); CW=(); CU=(); SC=(); SO=()
+  tab=$'\t'
+  nl=$'\n'
+  n=${#s}
+  if [ -n "$cwd" ]; then cwdok=1; fi
+  case "$cwd" in *"$nl"*) cwdok=0 ;; esac
+  _wt_tokenise
+  _wt_consume
   _wt_cmd
+  rcwd=$cwd; rok=$cwdok   # the end state, for eval (declared in write_targets, so nested runs reach it)
   return 0
 }
 
 write_targets() {  # cwd, command
+  local rcwd rok
+  local LC_ALL=C   # byte-wise strings: string indexing is about twice as fast as in a UTF-8 locale
+  [ "${#2}" -le 100000 ] || return 0
   _wt_main "$1" "$2" 2>/dev/null
   return 0
 }

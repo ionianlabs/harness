@@ -7,7 +7,7 @@
 # file exists (same test as --exists); else print exactly one line per requested key, in request order: the first
 # non-empty value found (repo file first, then home file), else the default (which may be empty). One awk run in all.
 repo="$1"; key="$2"; default="$3"
-r="${repo%/}"; name="${r##*/}"
+r="$repo"; while [ "${r%/}" != "$r" ]; do r="${r%/}"; done; name="${r##*/}"
 ih="${IONIAN_HOME:-$HOME/Ionian}"
 case "$ih" in "~"|"~/"*) ih="$HOME${ih#"~"}" ;; esac  # a literal leading ~ expands against HOME
 home_cfg="$ih/harness/$name.toml"
