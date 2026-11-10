@@ -1034,7 +1034,7 @@ g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   tb="$(printf '\t')"; wr="write$tb"; rv="remove$tb"; nl2='
 '
   wt() {  # command, wanted output, [cwd]: the command is the check name
-    local g; g="$(write_targets "${3:-/w}" "$1")"; n=$((n+1))
+    local g; g="$(write_targets "${3-/w}" "$1")"; n=$((n+1))
     if [ "$g" = "$2" ]; then echo "ok   wtargets: $1"; else echo "FAIL wtargets: $1: got [$g] want [$2]"; fail=1; fi
   }
   got="$(bash "$ROOT/lib/write-targets.sh" /w 'echo x > a')"; [ "$got" = "${wr}/w/a" ]; ok "wtargets: CLI form prints the target" $?
@@ -1183,6 +1183,38 @@ g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   wt 'rm $f a' "${rv}/w/a"
   wt 'cp $f dir/' ''
   wt 'sed -i s/a/b/ "$f" g' "${wr}/w/g"
+  # F3 review fixes
+  wt 'if x; then sed -i s/a/b/ f; fi' "${wr}/w/f"
+  wt 'for x in a; do rm f; done' "${rv}/w/f"
+  wt 'while true; do echo x > o; done' "${wr}/w/o"
+  wt 'if grep -q a f; then echo ok; else tee g < f; fi' "${wr}/w/g"
+  wt 'fi; done; esac' ''
+  wt 'bash -c "echo x > f"' "${wr}/w/f"
+  wt 'sh -c "sed -i s/a/b/ f"' "${wr}/w/f"
+  wt 'sudo dash -c "rm f"' "${rv}/w/f"
+  wt 'zsh -ec "rm f"' "${rv}/w/f"
+  wt "bash -lc 'cd src && echo x > o'" "${wr}/w/src/o"
+  wt 'eval "rm harness.toml"' "${rv}/w/harness.toml"
+  wt "bash -c \"bash -c \\\"bash -c 'echo x > deep'\\\"\"" ''
+  wt 'bash script.sh > log' "${wr}/w/log"
+  wt 'sudo -u root tee f' "${wr}/w/f"
+  wt 'env -i sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'sudo -E -u root sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'env -u PATH A=1 rm x' "${rv}/w/x"
+  wt 'env -C /tmp rm x' ''
+  wt '(cd /tmp && true); echo x > out' "${wr}/w/out"
+  wt '(cd src && echo a > in1); echo b > in2' "${wr}/w/src/in1${nl2}${wr}/w/in2"
+  wt '{ cd src; echo x > o; }' "${wr}/w/src/o"
+  wt '( (cd a) ; echo x > b )' "${wr}/w/b"
+  wt "echo x > \"STATE.md${nl2}b\"" ''
+  wt "sed -i \\${nl2} s/a/b/ f" "${wr}/w/f"
+  wt "echo x \\${nl2}> f" "${wr}/w/f"
+  wt 'tee >(gzip > z) f' "${wr}/w/f"
+  wt 'echo x > f' '' ''
+  wt 'echo x > /tmp/f' "${wr}/tmp/f" ''
+  wt 'cp -T a b' "${wr}/w/b"
+  wt 'cp -T a /tmp' "${wr}/tmp"
+  wt "echo x > \"a\\${nl2}b\"" "${wr}/w/ab"
 }
 run_group() {  # name: run the group in a subshell, output and counters to files
   ( n=0; fail=0; "$1"; echo "$n $fail" > "$OUT/$1.rc" ) > "$OUT/$1.out" 2>&1 &

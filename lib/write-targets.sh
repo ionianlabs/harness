@@ -2,8 +2,11 @@
 # write_targets <cwd> <command>: print the files a Bash command line writes or removes.
 # One line per target, in order of appearance: <kind><TAB><absolute path>, kind = write | remove.
 # Pure bash string work (macOS bash 3.2 safe): no external process, no stderr, always exit 0.
-# It reports targets only; the allow/deny decision belongs to the caller. Documented gaps: python -c,
-# git apply, patch, find -delete, xargs, touch, ln, dd, truncate, install; variables are not expanded.
+# It reports targets only; the allow/deny decision belongs to the caller. Shell keywords, sudo and env
+# options are skipped; bash/sh/zsh/dash -c strings and eval are parsed, at most 2 levels deep.
+# Documented gaps: writes inside $( ), backticks and process substitution; interpreters other than
+# those shells (python3 -c, node -e, perl -e without -i); strings deeper than 2 levels; git apply,
+# patch, find -delete, xargs, touch, ln, dd, truncate, install; variables are not expanded.
 # Sourced: defines functions only. Executed: bash lib/write-targets.sh <cwd> <command>.
 #
 # Word state lives in locals of write_targets, which the _wt_ helpers reach by dynamic scope.
@@ -95,6 +98,7 @@ _wt_tokenise() {
                \\) nxt=${s:$((j+1)):1}
                    case "$nxt" in
                      '"'|'\'|'$'|'`') w="$w$nxt"; j=$((j+2)) ;;
+                     "$nl") j=$((j+2)) ;;
                      *) w="$w\\"; j=$((j+1)) ;;
                    esac ;;
                '$') nxt=${s:$((j+1)):1}; unres=1
@@ -189,6 +193,7 @@ _wt_abs() {  # word: set res to its absolute path; empty when it cannot be place
     *) [ "$cwdok" = 1 ] || return 0
        case "$cwd" in */) res="$cwd$1" ;; *) res="$cwd/$1" ;; esac ;;
   esac
+  case "$res" in *"$nl"*) res= ;; esac   # a newline would break the line protocol
   return 0
 }
 
@@ -309,12 +314,13 @@ _wt_each() {  # kind, first argument index: every non-option word is a target (t
 }
 
 _wt_cpmv() {  # cp or mv, first argument index
-  local a=$2 endopt=0 nonopt='' t c rest havet=0 tv='' tu=0 srcs='' prev='' idx bn dpath dirmode=0 nsrc
+  local a=$2 endopt=0 nonopt='' t c rest havet=0 noT=0 tv='' tu=0 srcs='' prev='' idx bn dpath dirmode=0 nsrc
   while [ "$a" -lt "$cn" ]; do
     t=${CW[$a]}
     if [ "$endopt" = 0 ]; then
       case "$t" in
         --) endopt=1; a=$((a+1)); continue ;;
+        --no-target-directory) noT=1; a=$((a+1)); continue ;;
         --target-directory=*) havet=1; tv=${t#*=}; tu=${CU[$a]}; a=$((a+1)); continue ;;
         --target-directory) havet=1
           if [ "$((a+1))" -lt "$cn" ]; then tv=${CW[$((a+1))]}; tu=${CU[$((a+1))]}; fi
@@ -323,6 +329,7 @@ _wt_cpmv() {  # cp or mv, first argument index
         -?*) rest=${t:1}
              while [ -n "$rest" ]; do
                c=${rest:0:1}; rest=${rest:1}
+               if [ "$c" = T ]; then noT=1; fi
                if [ "$c" = t ]; then
                  havet=1
                  if [ -z "$rest" ]; then
@@ -359,9 +366,11 @@ _wt_cpmv() {  # cp or mv, first argument index
     [ -n "${CW[$prev]}" ] || return 0
     _wt_abs "${CW[$prev]}"; dpath=$res
     set -- $srcs; nsrc=$#
-    if [ "$nsrc" -ge 2 ]; then dirmode=1; fi
-    case "${CW[$prev]}" in */) dirmode=1 ;; esac
-    if [ -n "$dpath" ] && [ -d "$dpath" ]; then dirmode=1; fi
+    if [ "$noT" = 0 ]; then
+      if [ "$nsrc" -ge 2 ]; then dirmode=1; fi
+      case "${CW[$prev]}" in */) dirmode=1 ;; esac
+      if [ -n "$dpath" ] && [ -d "$dpath" ]; then dirmode=1; fi
+    fi
   fi
   [ -n "$dpath" ] || return 0
   if [ "$dirmode" = 0 ]; then printf 'write\t%s\n' "$dpath"; return 0; fi
@@ -376,12 +385,72 @@ _wt_cpmv() {  # cp or mv, first argument index
   return 0
 }
 
+_wt_wrapopts() {  # sudo or env, set b to the first word after the options of the wrapper at b-1
+  local t rest c step flags vals
+  if [ "$1" = sudo ]; then flags=EHnSbiskKvl; vals=ugUCDhprtT; else flags=i0v; vals=uC; fi
+  while [ "$b" -lt "$cn" ]; do
+    t=${CW[$b]}
+    case "$t" in
+      --) b=$((b+1)); return 0 ;;
+      --chdir=*) if [ "$1" = env ]; then envc=1; fi; b=$((b+1)) ;;
+      --chdir) if [ "$1" = env ]; then envc=1; b=$((b+2)); else b=$((b+1)); fi ;;
+      --unset|--user|--group|--other-user|--host|--prompt|--role|--type|--close-from) b=$((b+2)) ;;
+      --*) b=$((b+1)) ;;
+      -?*) rest=${t:1}; step=1
+           while [ -n "$rest" ]; do
+             c=${rest:0:1}; rest=${rest:1}
+             case "$flags" in *"$c"*) continue ;; esac
+             case "$vals" in
+               *"$c"*) if { [ "$1" = env ] && [ "$c" = C ]; } || { [ "$1" = sudo ] && [ "$c" = D ]; }; then envc=1; fi
+                       if [ -z "$rest" ]; then step=2; fi
+                       break ;;
+             esac
+           done
+           b=$((b+step)) ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+_wt_sub() {  # a command string run by a nested shell: parse it with the effective cwd, at most 2 levels
+  local sc=
+  [ "$depth" -lt 2 ] || return 0
+  if [ "$cwdok" = 1 ]; then sc=$cwd; fi
+  _wt_main "$sc" "$1" $((depth+1))
+}
+
+_wt_shc() {  # first argument index of bash, sh, zsh or dash: find -c and parse its string
+  local a=$1 t
+  while [ "$a" -lt "$cn" ]; do
+    t=${CW[$a]}
+    case "$t" in
+      -o|+o|-O|+O) a=$((a+2)) ;;
+      --*) a=$((a+1)) ;;
+      -?*) case "${t:1}" in
+             *c*) a=$((a+1))
+                  if [ "$a" -lt "$cn" ] && [ "${CU[$a]}" != 1 ]; then _wt_sub "${CW[$a]}"; fi
+                  return 0 ;;
+           esac
+           a=$((a+1)) ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+_wt_eval() {  # first argument index: the remaining words joined are one command line
+  local a=$1 str=
+  while [ "$a" -lt "$cn" ]; do str="$str ${CW[$a]}"; a=$((a+1)); done
+  _wt_sub "$str"
+}
+
 _wt_cmd() {  # run the collected command words CW[0..cn-1]
-  local b=0 w1 nm name
+  local b=0 w1 nm name envc=0 savok
   while [ "$b" -lt "$cn" ]; do
     w1=${CW[$b]}
     case "$w1" in
-      sudo|env|command|builtin|exec|nohup|time|'{'|'!') b=$((b+1)); continue ;;
+      sudo) b=$((b+1)); _wt_wrapopts sudo; continue ;;
+      env) b=$((b+1)); _wt_wrapopts env; continue ;;
+      command|builtin|exec|nohup|time|'{'|'!'|if|then|else|elif|do|while|until) b=$((b+1)); continue ;;
     esac
     nm=${w1%%=*}
     if [ "$nm" != "$w1" ] && [ -n "$nm" ]; then
@@ -393,6 +462,8 @@ _wt_cmd() {  # run the collected command words CW[0..cn-1]
   [ "$b" -lt "$cn" ] || return 0
   [ "${CU[$b]}" = 1 ] && return 0
   name=${CW[$b]##*/}
+  savok=$cwdok
+  if [ "$envc" = 1 ]; then cwdok=0; fi
   case "$name" in
     cd) _wt_cd $((b+1)) ;;
     sed|gsed) _wt_sed $((b+1)) ;;
@@ -401,19 +472,23 @@ _wt_cmd() {  # run the collected command words CW[0..cn-1]
     rm) _wt_each remove $((b+1)) ;;
     cp) _wt_cpmv cp $((b+1)) ;;
     mv) _wt_cpmv mv $((b+1)) ;;
+    bash|sh|zsh|dash) _wt_shc $((b+1)) ;;
+    eval) _wt_eval $((b+1)) ;;
   esac
+  if [ "$envc" = 1 ]; then cwdok=$savok; fi
   return 0
 }
 
 _wt_main() {
   local s=$2 n i=0 w='' has=0 unres=0 wdig=1 bad=0 pc=0 nt=0 nh=0 k=0 cn=0 res=
-  local cwd=$1 cwdok=0 tab nl
-  local -a T K U HD HDd CW CU
-  T=(); K=(); U=(); HD=(); HDd=(); CW=(); CU=()
+  local cwd=$1 cwdok=0 tab nl depth=${3-0} sp=0
+  local -a T K U HD HDd CW CU SC SO
+  T=(); K=(); U=(); HD=(); HDd=(); CW=(); CU=(); SC=(); SO=()
   tab=$'\t'
   nl=$'\n'
   n=${#s}
   if [ -n "$cwd" ]; then cwdok=1; fi
+  case "$cwd" in *"$nl"*) cwdok=0 ;; esac
   _wt_tokenise
   while [ "$k" -lt "$nt" ]; do
     case "${K[$k]}" in
@@ -423,6 +498,10 @@ _wt_main() {
          fi ;;
       i|h) if [ "$((k+1))" -lt "$nt" ] && [ "${K[$((k+1))]}" = w ]; then k=$((k+1)); fi ;;
       s) _wt_cmd; cn=0 ;;
+      g) _wt_cmd; cn=0
+         if [ "${T[$k]}" = '(' ]; then SC[sp]=$cwd; SO[sp]=$cwdok; sp=$((sp+1))
+         elif [ "$sp" -gt 0 ]; then sp=$((sp-1)); cwd=${SC[$sp]}; cwdok=${SO[$sp]}
+         fi ;;
     esac
     k=$((k+1))
   done
