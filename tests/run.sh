@@ -780,7 +780,13 @@ g_agents() {  # coordinator-hands-off F1, F4, F5: agent files and skill texts
   has_all "skills/spec-draft (F4)" skills/spec-draft/SKILL.md 'at most five' 'Why it matters:' 'problem with evidence' 'every user requirement' 'every decision' 'rejected alternatives' 'assumptions' 'out of scope' 'ionian-harness:drafter' 'could not place' 'every requirement in the brief' 'spec-review' 'If the drafter cannot be dispatched, tell the user and stop.'
   ! grep -qE 'template\.md|You are the drafter|Copy ' skills/spec-draft/SKILL.md; ok "skills/spec-draft: no instruction to write the spec on the main thread (F4.4)" $?
   has_all "skills/spec-review (F5)" skills/spec-review/SKILL.md 'ionian-harness:drafter' 'fix list' 'Status: reviewed' 'Status: approved' 'verbatim' 'never into a reviewer dispatch' 'If the drafter cannot be dispatched, tell the user and stop.' 'findings 4, fixed 3, rejected 1'
-  ! grep -qP '\x{2013}|\x{2014}' agents/coder.md agents/reviewer.md agents/drafter.md skills/*/SKILL.md 2>/dev/null; ok "agents and skills: no em or en dashes" $?
+  dashscan() { LC_ALL=C grep -lI -e "$(printf '\342\200\223')" -e "$(printf '\342\200\224')" "$@" 2>&1; }   # bytes of U+2013 and U+2014; no -P, macOS grep has none
+  export -f dashscan
+  local dfix dhits
+  dfix="$(mktemp -d "$TMPDIR/dash.XXXXXX")"; printf 'a \342\200\224 b\n' > "$dfix/em.txt"
+  [ "$(dashscan "$dfix/em.txt")" = "$dfix/em.txt" ]; ok "dash scan: detects an em dash in a fixture" $?
+  dhits="$(git ls-files -z | xargs -0 bash -c 'dashscan "$@"' _ 2>&1)"
+  if [ -z "$dhits" ]; then ok "repo: no em or en dashes in tracked files" 0; else ok "repo: no em or en dashes in tracked files" 1; echo "     hits: $dhits"; fi
 }
 g_fast() {  # fast paths of the read gate: commands it does not judge, awkward payloads, non-JSON
   local fr p nasty
