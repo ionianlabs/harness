@@ -773,6 +773,8 @@ g_agents() {  # coordinator-hands-off F1, F4, F5: agent files and skill texts
   [[ "$(fm agents/drafter.md description)" == *"Dispatch when"*"spec to write or revise"* ]]; ok "agents/drafter: Dispatch when a spec to write or revise (F1.4)" $?
   has_all "agents/coder (F1.5)" agents/coder.md 'test first' 'STATUS: DONE' 'RED:' 'GREEN:' 'one commit per item' 'dependency manifests' 'follow the denial' 'ask.sh' 'BLOCKED'
   has_all "agents/reviewer (F1.6)" agents/reviewer.md 'read-only' 'file:line' 'no findings' 'prove the behaviour' 'smallest change' 'reuse what exists' 'surface nobody asked for' 'input handling' 'secrets' 'injection' 'auth' 'personal data in fixtures'
+  has_all "agents/coder orphans" agents/coder.md 'in the code this item changed' 'left unused' 'Code that was dead before this item stays' 'under CONCERNS'
+  has_all "agents/reviewer orphans" agents/reviewer.md 'trace to the brief' 'left unused'
   has_all "agents/drafter (F1.7)" agents/drafter.md '## Success criteria' 'Testability:' '[NEEDS CLARIFICATION' 'could not place' 'verbatim' 'Status: approved'
   has_all "agents/drafter prose" agents/drafter.md '## Prose' 'ASD-STE100' 'controlled dictionary, does not apply' 'One idea per sentence.' 'At most 25 words per sentence.' 'stays within 20 words' 'Names stay exact.' 'State each rule once.' 'Count the words; do not estimate.'
   grep -qF 'ionian-harness:coder' skills/tdd/SKILL.md; ok "skills/tdd: points to ionian-harness:coder (F1.9)" $?
