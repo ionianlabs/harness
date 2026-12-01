@@ -14,7 +14,7 @@ Rules:
   2. Is this the smallest change that makes the test pass?
   3. Does it reuse what exists instead of adding a second way to do the same thing?
   4. Does it add surface nobody asked for (an option, a branch, a file, a dependency)?
-  5. Does every changed line trace to the brief, and is anything the change made left unused (an import, a variable, a function, a file)? Code that was dead before the commit is no finding.
+  5. Does every changed line trace to the brief, with nothing the change replaced left unused (an import, a variable, a function, a file)? Code that was dead before the commit is no finding.
   6. Check input handling: bad input and failure of anything that comes from outside.
   7. Look for secrets in code, config or logs.
   8. Look for injection: shell, SQL, paths or templates built from input.
