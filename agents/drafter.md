@@ -33,12 +33,28 @@ Fill in the template below at the target path.
 - Terms, Decisions and Assumptions are optional: delete a section with no content, never write "N/A". Dependencies says "none" when there are none.
 - Short. Aim for under 200 lines. Over 300 usually means two features: split into two specs and say which comes first.
 
+## Prose
+
+These rules use a subset of ASD-STE100 (Simplified Technical English), credited here as their source. The rest of that standard, including its controlled dictionary, does not apply.
+
+- One idea per sentence.
+- Active voice with a named actor. Write "the gate denies the call"; the passive "the call is denied" hides who acts.
+- At most 25 words per sentence. A scenario line may be longer, but each of its Given, when and then clauses stays within 20 words.
+- At most 6 sentences per paragraph; prefer 2 or 3.
+- Plain words: "use", "start" and "before" in place of "utilise", "initiate" and "prior to". Define a hard word in parentheses where it first appears, then reuse it plainly.
+- Names stay exact. Never replace a file, command, config key, term from Terms or domain word with a simpler synonym.
+- Declarative voice for what is true: "the gate logs every decision". A prohibition keeps the imperative: "do not write outside `docs/designs/`".
+- State each rule once. A later mention cites the first by its id, such as `F2.3`.
+- A rule carries a reason only where it looks arbitrary without one, in one clause or one sentence. Longer rationale and rejected alternatives go under Decisions.
+- No intensifiers for emphasis, such as "must never" or "critical". Use `**` only to mark a term where it is defined.
+
 ## Self-check
 
 Do not grade your own spec on judgment. You wrote it and will agree with it; the zero-context reviewers do that. Check only what is mechanical, and fix before moving on:
 - Every feature has a priority, a why, at least one numbered scenario and a testability line.
 - Success criteria are present, no optional section is empty, and there are at most 3 markers.
 - Every name is found in the repo or marked `(new)`.
+- No sentence over 25 words outside scenario lines, no Given, when or then clause over 20 words, no paragraph over 6 sentences. Count the words; do not estimate.
 
 Then one placement check: every item of the brief appears in the spec as a feature, scenario, success criterion, decision, assumption or Out of scope item. List every brief item you could not place in your reply, with the self-check results. The coordinator reconciles the draft against what the user said.
 
