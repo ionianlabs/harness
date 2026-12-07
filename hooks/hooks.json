@@ -12,6 +12,12 @@
         "hooks": [
           { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/commit-gate.sh\"", "timeout": 180 }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          { "type": "command", "command": "bash -n \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh\" 2>/dev/null || exit 0; bash \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh\"" }
+        ]
       }
     ]
   }

@@ -26,7 +26,7 @@ Five worker definitions (reader, coder, reviewer, drafter, qa; qa is not built y
 
 | Role | Model | Tools | Does | Never |
 |---|---|---|---|---|
-| coordinator (the main thread, no agent file) | Opus | all | reads briefs and results, writes checklists, dispatches, re-runs the suite itself, reads the git log, merges | edits source in `/change` and `/build` (hook-enforced) |
+| coordinator (the main thread, no agent file) | Opus | all | reads briefs and results, writes checklists, dispatches, re-runs the suite itself, reads the git log, merges | never writes repo files, except `STATE.md` and the `allow` list (hook-enforced in every repo with a harness config) |
 | reader | Haiku | Read, Grep, Glob | answers one question about files in structured bullets, each leading with exact name, type or line number, no prose | writes anything |
 | coder | Sonnet | Read, Edit, Write, Bash, Grep, Glob | one checklist item per dispatch: failing test first, smallest change that makes it pass, run unit suite, commit | touches dependency manifests, works outside its worktree, declares done without a green run |
 | reviewer | Sonnet | Read, Grep, Glob, Bash (read-only) | reviews the diff of one item against a fixed checklist and returns a punch-list with file and line | edits anything |
@@ -58,7 +58,7 @@ Each one maps to a failure mode seen in practice. Each runs as a small shell scr
 | Hook | Event and matcher | Rule | Incident |
 |---|---|---|---|
 | read shunt | PreToolUse Read, Bash | deny untargeted reads of files over 350 lines and `cat`/`head`/`tail` on them; piped or redirected commands pass; offset/limit reads pass within a 350-line budget of distinct lines per file and agent; the main thread has a 3000-line session budget (reads of 40 lines or less still pass); every denial names `lib/ask.sh`; `agent_type: reader` exempt | context blow-up, Spotify's 82 to 94 percent savings |
-| main thread hands off | PreToolUse Edit, Write | in `/change` and `/build`, deny edits when `agent_id` is empty (main thread), except `docs/designs/**` and `docs/adr/**` | coordinator drifting into specialist work |
+| main thread hands off | PreToolUse Edit, Write, MultiEdit, NotebookEdit, Bash | always on in repos with a harness config, not bound to a lane, switchable with `[handoff] enabled`; deny repo writes when `agent_id` is empty (main thread), except the `allow` config (default `STATE.md`) | coordinator drifting into specialist work |
 | qa stays in tests | PreToolUse Edit, Write | `agent_type: qa` may only write under the configured test directory | agents declaring their own work done |
 | commit gate | PreToolUse Bash `git commit` | run `test.unit` from `harness.toml` first, deny on red; deny `--no-verify`; deny if the diff touches source but no test file (configurable); run `gitleaks` on staged lines | red merge through a pipe, secrets in sample data |
 | dependency gate | PreToolUse Edit, Write on manifests | deny direct edits to `pyproject.toml`, `package.json`, `requirements*.txt`, `go.mod`, `Cargo.toml`; the only path is `harness dep add <pkg> --why "..."`, which writes `docs/adr/NNNN-<pkg>.md` and the manifest edit together | uncontrolled dependency growth, no ADR trail |

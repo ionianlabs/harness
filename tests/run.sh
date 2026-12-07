@@ -791,6 +791,212 @@ g_agents() {  # coordinator-hands-off F1, F4, F5: agent files and skill texts
   dhits="$(git ls-files -z | xargs -0 bash -c 'dashscan "$@"' _ 2>&1)"
   if [ -z "$dhits" ]; then ok "repo: no em or en dashes in tracked files" 0; else ok "repo: no em or en dashes in tracked files" 1; echo "     hits: $dhits"; fi
 }
+ho_setup() {  # coordinator-hands-off F2 and F3: shared fixture of the g_handoff1..5 groups, so they run in parallel (each group is its own subshell)
+  H="$ROOT/hooks/handoff-gate.sh"; NONE='@@none@@'
+  hih="$(mktemp -d "$fresh/hi.XXXXXX")"
+  hp() {  # tool, tool_input json, cwd, agent_id, agent_type
+    # plain printf: the values are fixed fixture strings, and a process start is what costs time here
+    printf '{"tool_name":"%s","cwd":"%s","tool_input":%s%s}' "$1" "$3" "$2" "${4:+,\"agent_id\":\"$4\",\"agent_type\":\"$5\"}"
+  }
+  hrun() {  # repo, payload; the hook runs inside the repo, so its fallback log lands there
+    err="$(printf '%s' "$2" | (cd "$1" && IONIAN_HOME="$hih" bash "$H" 2>&1 >/dev/null))"; rc=$?
+  }
+  hlines() { local c=0 x; if [ -f "$1/.git/harness/gate.log" ]; then while IFS= read -r x; do c=$((c+1)); done < "$1/.git/harness/gate.log"; fi; echo $c; }
+  hcase() {  # name repo tool input want_rc want_lines [agent_id agent_type cwd]
+    local b a; b="$(hlines "$2")"
+    hrun "$2" "$(hp "$3" "$4" "${9:-$2}" "$7" "$8")"
+    a="$(hlines "$2")"
+    [ "$rc" = "$5" ] && [ $((a-b)) = "$6" ]; ok "handoff: $1 (exit $5, $6 log line)" $?
+  }
+  hlog() {  # name repo regex-of-the-line-after-the-time
+    local l="" x pat; while IFS= read -r x; do l="$x"; done < "$2/.git/harness/gate.log" 2>/dev/null; pat="^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] $3\$"
+    [[ $l =~ $pat ]]; ok "$1" $?
+  }
+  hrepo() {  # extra harness.toml text; prints the repo dir
+    local d; d="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$d" init -q; mkdir -p "$d/src"
+    printf '[test]\nunit = "true"\n%b' "$1" > "$d/harness.toml"; echo "$d"
+  }
+  r1="$(hrepo "")"; r2="$(hrepo '[handoff]\nallow = "STATE.md,notes/*.md"\n')"; r3="$(hrepo '[handoff]\nallow = " STATE.md , notes/*.md "\n')"
+  r4="$(hrepo '[handoff]\nallow = "notes/*.md"\n')"; r5="$(hrepo '[handoff]\nenabled = "false"\n')"; r6="$(hrepo '[handoff]\nallow = "harness.toml"\n')"
+  F() { printf '{"file_path":"%s"}' "$1"; }
+  fb() {  # name repo command want_rc [agent_id agent_type]: a main-thread (or worker) Bash command through the real gate and the real parser
+    local c="$3"; c="${c//\\/\\\\}"; c="${c//\"/\\\"}"; c="${c//$'\n'/\\n}"
+    hrun "$2" "$(hp Bash "{\"command\":\"$c\"}" "$2" "$5" "$6")"
+    ok "handoff e2e: $1 (exit $4)" "$([ "$rc" = "$4" ]; echo $?)"
+    [ "$4" = 2 ] && mcheck "handoff e2e: $1 names the ${FBNAME:-coder}" "$err" "${FBNAME:-coder}" "${FBNOT:-$NONE}"
+  }
+}
+g_handoff1() {  # F2.1 to F2.6 and F3.1, F3.3
+  ho_setup
+  # F2.1 to F2.4, F2.13 (one line per decision)
+  hcase "F2.1 Write src/app.py" "$r1" Write "$(F src/app.py)" 2 1
+  mcheck "handoff: F2.1 stderr names the coder" "$err" coder "$NONE"
+  hlog "handoff: F2.13 denied line form" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  hcase "F2.2 Edit docs/designs/x.md" "$r1" Edit "$(F docs/designs/x.md)" 2 1
+  mcheck "handoff: F2.2 stderr names the drafter and not the coder" "$err" drafter coder
+  hcase "F2.3 NotebookEdit analysis/n.ipynb" "$r1" NotebookEdit '{"notebook_path":"analysis/n.ipynb"}' 2 1
+  mcheck "handoff: F2.3 stderr names the coder" "$err" coder "$NONE"
+  hlog "handoff: F2.3 log path is the notebook" "$r1" 'agent=main tool=NotebookEdit path=analysis/n\.ipynb DENIED'
+  hcase "F2.4 Write STATE.md under the default allow" "$r1" Write "$(F STATE.md)" 0 1
+  hlog "handoff: F2.13 allowed line form" "$r1" 'agent=main tool=Write path=STATE\.md allowed'
+  # F2.5, F2.15, F2.20 allow lists
+  hcase "F2.5 allow glob notes/*.md matches" "$r2" Write "$(F notes/today.md)" 0 1
+  hcase "F2.5 allow set, src/app.py still denied" "$r2" Write "$(F src/app.py)" 2 1
+  hcase "F2.15 a set allow replaces the default" "$r4" Write "$(F STATE.md)" 2 1
+  hcase "F2.20 allow globs are trimmed" "$r3" Write "$(F STATE.md)" 0 1
+  # F2.6 workers
+  hcase "F2.6 prefixed coder writes src/app.py" "$r1" Write "$(F src/app.py)" 0 1 a1 ionian-harness:coder
+  hlog "handoff: F2.6 worker log carries the raw agent_type" "$r1" 'agent=ionian-harness:coder tool=Write path=src/app\.py allowed'
+  hcase "F2.6 bare drafter writes docs/designs/x.md" "$r1" Write "$(F docs/designs/x.md)" 0 1 a2 drafter
+  hlog "handoff: F2.6 bare worker log" "$r1" 'agent=drafter tool=Write path=docs/designs/x\.md allowed'
+  # F3.1 and F3.3 end to end
+  fb "F3.1 sed -i" "$r1" "sed -i 's/a/b/' src/app.py" 2
+  fb "F3.1 sed -i with empty suffix" "$r1" "sed -i '' 's/a/b/' src/app.py" 2
+  fb "F3.1 perl -pi" "$r1" "perl -pi -e 's/a/b/' src/app.py" 2
+  fb "F3.1 sed -n" "$r1" "sed -n '1,5p' src/app.py" 0
+  fb "F3.3 pipe into tee" "$r1" 'echo x | tee src/out.txt' 2
+  fb "F3.3 tee -a with input" "$r1" 'tee -a src/out.txt < in.txt' 2
+  fb "F3.3 tee /tmp" "$r1" 'tee /tmp/out.txt' 0
+}
+g_handoff2() {  # F2.7 to F2.9, F2.14, F2.16, F2.19, F2.21, F2.22 and F3.2
+  ho_setup
+  # F2.7, F2.8, F2.16 outside the tree and .git
+  hcase "F2.7 /tmp/scratch.txt is outside the tree" "$r1" Write "$(F /tmp/scratch.txt)" 0 1
+  hlog "handoff: F2.16 outside-tree target is logged absolute and lexical" "$r1" 'agent=main tool=Write path=/tmp/scratch\.txt allowed'
+  hcase "F2.8 .git/info/exclude by absolute path" "$r1" Write "$(F "$r1/.git/info/exclude")" 0 1
+  hlog "handoff: F2.8 log path is relative to the tree" "$r1" 'agent=main tool=Write path=\.git/info/exclude allowed'
+  # F2.9 normalisation, F2.14 relative to cwd, F2.16 MultiEdit, F2.19 symlink
+  hcase "F2.9 ./src/../src/app.py" "$r1" Write "$(F ./src/../src/app.py)" 2 1
+  hlog "handoff: F2.9 normalised log path" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  hcase "F2.9 absolute path of src/app.py" "$r1" Write "$(F "$r1/src/app.py")" 2 1
+  hcase "F2.14 relative path against cwd src" "$r1" Write "$(F app.py)" 2 1 "" "" "$r1/src"
+  hlog "handoff: F2.14 log path is relative to the tree" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  hcase "F2.16 MultiEdit src/app.py" "$r1" MultiEdit "$(F src/app.py)" 2 1
+  lk="$fresh/link.$$"; ln -s "$r1" "$lk"
+  hcase "F2.19 repo opened through a symlink" "$r1" Write "$(F "$lk/src/app.py")" 2 1 "" "" "$lk"
+  hlog "handoff: F2.19 log path is relative to the physical tree" "$r1" 'agent=main tool=Write path=src/app\.py DENIED'
+  # F2.21, F2.22 protected config
+  hcase "F2.21 Write harness.toml" "$r1" Write "$(F harness.toml)" 2 1
+  mcheck "handoff: F2.21 stderr names the coder" "$err" coder "$NONE"
+  hcase "F2.21 harness.toml stays denied when listed in allow" "$r6" Write "$(F harness.toml)" 2 1
+  mcheck "handoff: F2.21 stderr names the coder with allow" "$err" coder "$NONE"
+  hcase "F2.22 worker writes harness.toml" "$r1" Write "$(F harness.toml)" 0 1 a1 coder
+  r8="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$r8" init -q; hi="$(mktemp -d "$fresh/hi.XXXXXX")"; mkdir "$hi/harness"; printf '[handoff]\nallow = "STATE.md"\n' > "$hi/harness/$(basename "$r8").toml"
+  hih="$hi"; hcase "F2.22 Edit of the home config" "$r8" Edit "$(F "$hi/harness/$(basename "$r8").toml")" 2 1
+  hlog "handoff: F2.22 log path is the absolute config path" "$r8" "agent=main tool=Edit path=$hi/harness/$(basename "$r8")\\.toml DENIED"
+  mcheck "handoff: F2.22 stderr names the coder" "$err" coder "$NONE"
+  # F3.2 end to end
+  fb "F3.2 redirect" "$r1" 'echo x > src/out.txt' 2
+  fb "F3.2 append" "$r1" 'echo x >> src/out.txt' 2
+  fb "F3.2 /dev/null" "$r1" 'echo x > /dev/null' 0
+  fb "F3.2 2>&1 then /dev/null" "$r1" 'make 2>&1 > /dev/null' 0
+  fb "F3.2 /tmp" "$r1" 'echo x > /tmp/out.txt' 0
+}
+g_handoff3() {  # F2.10 to F2.12, F2.17, F2.18 and F3.4 to F3.6
+  ho_setup
+  hih="$(mktemp -d "$fresh/hi.XXXXXX")"
+  # F2.10, F2.11, F2.18 nothing logged
+  hcase "F2.10 enabled = false" "$r5" Write "$(F src/app.py)" 0 0
+  [ ! -e "$r5/.git/harness/gate.log" ]; ok "handoff: F2.10 no gate.log" $?
+  r7="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$r7" init -q
+  hcase "F2.11 no harness config" "$r7" Write "$(F src/app.py)" 0 0
+  [ ! -e "$r7/.git/harness/gate.log" ]; ok "handoff: F2.11 no gate.log created" $?
+  nr="$(mktemp -d "$fresh/n.XXXXXX")"
+  hcase "F2.18 cwd outside any repo" "$r1" Write "$(F src/app.py)" 0 0 "" "" "$nr"
+  # F2.12, F2.17 fail-open lines
+  rf="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$rf" init -q
+  hrun "$rf" 'not json'; [ "$rc" = 0 ]; ok "handoff: F2.12 unparseable stdin exits 0" $?
+  hlog "handoff: F2.12 unparseable line" "$rf" 'agent=unknown tool=unknown path=- allowed note=unparseable'
+  nj="$(mktemp -d "$fresh/nj.XXXXXX")"; for t in bash git date mkdir dirname cat; do p="$(command -v $t)"; [ -n "$p" ] && ln -s "$p" "$nj/$t"; done
+  printf '%s' "$(hp Write "$(F src/app.py)" "$rf" "" "")" | (cd "$rf" && PATH="$nj" "$nj/bash" "$H" >/dev/null 2>&1); rc=$?
+  [ "$rc" = 0 ]; ok "handoff: F2.12 no jq exits 0" $?
+  hlog "handoff: F2.12 no-jq line" "$rf" 'agent=unknown tool=unknown path=- allowed note=no-jq'
+  hcase "F2.12 Write with no path key" "$r1" Write '{}' 0 1
+  hlog "handoff: F2.12 no-path line" "$r1" 'agent=main tool=Write path=- allowed note=no-path'
+  hrun "$r7" '{"tool_name":"Write","tool_input":{"file_path":"src/app.py"}}'; [ "$rc" = 0 ]; ok "handoff: F2.17 missing cwd exits 0" $?
+  hlog "handoff: F2.17 no-cwd line, no config check" "$r7" 'agent=main tool=Write path=- allowed note=no-cwd'
+  hrun "$rf" '{"tool_name":"Edit","cwd":42,"tool_input":{"file_path":"src/app.py"}}'; [ "$rc" = 0 ]; ok "handoff: F2.17 non-string cwd exits 0" $?
+  hlog "handoff: F2.17 non-string cwd line" "$rf" 'agent=main tool=Edit path=- allowed note=no-cwd'
+  # F3.4 to F3.6 end to end
+  fb "F3.4 cp into src" "$r1" 'cp /tmp/a.py src/app.py' 2
+  fb "F3.4 mv into src" "$r1" 'mv /tmp/a.py src/app.py' 2
+  fb "F3.4 cp out of src" "$r1" 'cp src/app.py /tmp/app.py' 0
+  fb "F3.5 STATE.md under the default allow" "$r1" 'echo x > STATE.md' 0
+  hlog "handoff e2e: F3.5 log line has path=STATE.md" "$r1" 'agent=main tool=Bash path=STATE\.md allowed'
+  fb "F3.6 quoted > in a commit message" "$r1" 'git commit -m "a > b"' 0
+  fb "F3.6 git merge" "$r1" 'git merge feature' 0
+  fb "F3.6 git stash" "$r1" 'git stash' 0
+  fb "F3.6 git checkout" "$r1" 'git checkout main' 0
+  fb "F3.6 quoted > in echo" "$r1" 'echo "a > b"' 0
+}
+g_handoff4() {  # the Bash plumbing against a stub parser, F3.7 to F3.9
+  ho_setup
+  # Bash plumbing against a stub parser (the real lib/write-targets.sh is tested elsewhere)
+  tp="$(mktemp -d "$fresh/tp.XXXXXX")"; mkdir "$tp/hooks" "$tp/lib"; cp "$ROOT/hooks/handoff-gate.sh" "$tp/hooks/"; cp "$ROOT/lib/config.sh" "$tp/lib/"
+  H="$tp/hooks/handoff-gate.sh"
+  stub() {  # kind path [kind path ...]: the stub parser prints these targets
+    { echo 'write_targets() {'; while [ $# -ge 2 ]; do echo "  printf '%s\\t%s\\n' '$1' '$2'"; shift 2; done; echo '  return 0'; echo '}'; } > "$tp/lib/write-targets.sh"
+  }
+  B() { printf '{"command":"%s"}' "$1"; }
+  stub write "$r1/src/app.py"
+  hcase "Bash main sed -i on src/app.py" "$r1" Bash "$(B 'sed -i x src/app.py')" 2 1
+  mcheck "handoff: Bash denial names the coder" "$err" coder "$NONE"
+  hlog "handoff: Bash denied line" "$r1" 'agent=main tool=Bash path=src/app\.py DENIED'
+  hcase "Bash worker sed -i on src/app.py" "$r1" Bash "$(B 'sed -i x src/app.py')" 0 1 a1 coder
+  hlog "handoff: Bash worker line logs the target" "$r1" 'agent=coder tool=Bash path=src/app\.py allowed'
+  stub remove "$r1/src/app.py"
+  hcase "Bash rm of an ordinary file passes" "$r1" Bash "$(B 'rm src/app.py')" 0 1
+  stub remove "$r1/harness.toml"
+  hcase "Bash rm harness.toml is denied" "$r1" Bash "$(B 'rm harness.toml')" 2 1
+  stub write "$r1/STATE.md"
+  hcase "Bash write to STATE.md under the default allow" "$r1" Bash "$(B 'echo x > STATE.md')" 0 1
+  hlog "handoff: Bash allowed line logs the matched target" "$r1" 'agent=main tool=Bash path=STATE\.md allowed'
+  stub write "$r1/STATE.md" write "$r1/src/app.py"
+  hcase "Bash first denied target decides" "$r1" Bash "$(B 'tee STATE.md src/app.py')" 2 1
+  hlog "handoff: Bash log shows the denied target, not the first" "$r1" 'agent=main tool=Bash path=src/app\.py DENIED'
+  stub
+  hcase "Bash with no target" "$r1" Bash "$(B 'echo hi > /dev/null')" 0 1
+  hlog "handoff: Bash no target logs path=-" "$r1" 'agent=main tool=Bash path=- allowed'
+  hcase "Bash command without a trigger word is not logged" "$r1" Bash "$(B 'ls -la')" 0 0
+  rm "$tp/lib/write-targets.sh"
+  hcase "Bash with the parser library missing" "$r1" Bash "$(B 'sed -i x src/app.py')" 0 1
+  hlog "handoff: Bash without the parser logs path=-" "$r1" 'agent=main tool=Bash path=- allowed'
+  jq -e '.hooks.PreToolUse | map(.matcher) | index("Edit|Write|MultiEdit|NotebookEdit|Bash") != null' "$ROOT/hooks/hooks.json" >/dev/null; ok "handoff: hooks.json has the PreToolUse entry" $?
+  H="$ROOT/hooks/handoff-gate.sh"
+  # F3.7 to F3.9 end to end
+  fb "F3.7 python3 script file (documented gap)" "$r1" "python3 fix.py" 0
+  fb "F3.7 git apply (documented gap)" "$r1" 'git apply fix.patch' 0
+  fb "F3.7 target in a variable (documented gap)" "$r1" 'f=src/app.py; echo x > $f' 0
+  fb "F3.8 worker sed -i" "$r1" "sed -i 's/a/b/' src/app.py" 0 a1 coder
+  fb "F3.9 enabled = false" "$r5" 'echo x > src/out.txt' 0
+  hrun "$r1" 'echo x > src/out.txt'; ok "handoff e2e: F3.9 unparseable stdin (exit 0)" "$([ "$rc" = 0 ]; echo $?)"
+}
+g_handoff5() {  # F3.10 to F3.13
+  ho_setup
+  local hi r8 cn
+  fb "F3.10 cd src then redirect" "$r1" 'cd src && echo x > out.txt' 2
+  mcheck "handoff e2e: F3.10 stderr names src/out.txt" "$err" src/out.txt "$NONE"
+  hlog "handoff e2e: F3.10 log line has the target src/out.txt" "$r1" 'agent=main tool=Bash path=src/out\.txt DENIED'
+  fb "F3.10 cd /tmp then redirect" "$r1" 'cd /tmp && echo x > out.txt' 0
+  fb "F3.11 2> into src" "$r1" 'make 2> src/err.log' 2
+  fb "F3.11 &> into src" "$r1" 'make &> src/all.log' 2
+  fb "F3.11 >| into src" "$r1" 'echo x >| src/out.txt' 2
+  fb "F3.11 2>&1" "$r1" 'make 2>&1' 0
+  fb "F3.11 2> /dev/null" "$r1" 'make 2> /dev/null' 0
+  fb "F3.12 git log redirected into src" "$r1" 'git log > src/x.txt' 2
+  fb "F3.12 git log" "$r1" 'git log' 0
+  for r8 in "$r1" "$r6"; do
+    cn="$([ "$r8" = "$r6" ] && echo ", allow harness.toml")"
+    fb "F3.13 rm harness.toml$cn" "$r8" 'rm harness.toml' 2
+    fb "F3.13 mv harness.toml away$cn" "$r8" 'mv harness.toml /tmp/x' 2
+    fb "F3.13 mv onto harness.toml$cn" "$r8" 'mv /tmp/x harness.toml' 2
+    fb "F3.13 redirect into harness.toml$cn" "$r8" 'echo x > harness.toml' 2
+  done
+  r8="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$r8" init -q; hi="$(mktemp -d "$fresh/hi.XXXXXX")"; mkdir "$hi/harness"
+  printf '[handoff]\nallow = "STATE.md"\n' > "$hi/harness/$(basename "$r8").toml"
+  hih="$hi"; fb "F3.13 rm of the home config by absolute path" "$r8" "rm $hi/harness/$(basename "$r8").toml" 2
+  fb "F3.13 rm of an ordinary file (documented gap)" "$r1" 'rm src/app.py' 0
+}
 g_fast() {  # fast paths of the read gate: commands it does not judge, awkward payloads, non-JSON
   local fr p nasty
   fr="$(mktemp -d "$fresh/f.XXXXXX")"; git -C "$fr" init -q
@@ -828,6 +1034,480 @@ EOF
   check "commit: plain commit --no-verify still denied"       2 $C '{"tool_name":"Bash","cwd":"'"$cr"'","tool_input":{"command":"git commit --no-verify -m x"}}'
   echo 'this is not json {' | rg; ok "read: non-JSON payload fails open" $?
 }
+g_config() {  # lib/config.sh --get mode
+  local d CF out rr nm
+  CF="$ROOT/lib/config.sh"; d="$(mktemp -d "$fresh/cg.XXXXXX")"
+  rr="$d/proj"; mkdir -p "$rr" "$d/ih/harness"; nm=proj
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.enabled=true handoff.allow=STATE.md 2>&1)"; rc=$?
+  [ "$rc" = 1 ] && [ -z "$out" ]; ok "config --get: no config file exits 1 and prints nothing" $?
+  printf '[handoff]\nenabled = "false"\n[test]\nunit = "u1"\n' > "$rr/harness.toml"
+  printf '[handoff]\nallow = "a,b"\nenabled = "yes"\n' > "$d/ih/harness/$nm.toml"
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.allow=STATE.md handoff.enabled=true test.unit=; echo x)"
+  [ "$out" = $'a,b\nfalse\nu1\nx' ]; ok "config --get: repo and home values come back in request order, the repo file first" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.nokey=dflt; echo x)"
+  [ "$out" = $'dflt\nx' ]; ok "config --get: a missing key prints its default" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.nokey= handoff.enabled=true; echo x)"
+  [ "$out" = $'\nfalse\nx' ]; ok "config --get: an empty default prints an empty line" $?
+  rm "$rr/harness.toml"
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get handoff.allow=STATE.md; echo x)"
+  [ "$out" = $'a,b\nx' ]; ok "config --get: the home file alone is enough" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$rr" --exists; ok "config --exists: unchanged with a home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" handoff.allow zz)"
+  [ "$out" = "a,b" ]; ok "config single key: unchanged" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/other" handoff.allow zz)"
+  [ "$out" = "zz" ]; ok "config single key: default for a repo with no file" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$rr//" --exists; ok "config --exists: two trailing slashes still find the home file" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$rr/" --exists; ok "config --exists: one trailing slash still finds the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr//" handoff.allow zz)"
+  [ "$out" = "a,b" ]; ok "config single key: two trailing slashes still find the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr/" --get handoff.allow=x)"
+  [ "$out" = "a,b" ]; ok "config --get: one trailing slash still finds the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr//" --get handoff.allow=x)"
+  [ "$out" = "a,b" ]; ok "config --get: two trailing slashes still find the home file" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$rr" --get x.y=a=b; echo x)"
+  [ "$out" = $'a=b\nx' ]; ok "config --get: a default holding = comes back whole" $?
+  mkdir -p "$d/my proj"
+  printf '[s]\nsp = "two words here"\nhs = "a#b" # note\n' > "$d/ih/harness/my proj.toml"
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj/" --get s.sp= s.hs=; echo x)"
+  [ "$out" = $'two words here\na#b\nx' ]; ok "config --get: values with spaces and a # inside quotes, repo name with a space, trailing slash" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj/" s.sp zz; echo x)"
+  [ "$out" = $'two words here\nx' ]; ok "config single key: value with spaces, repo name with a space, trailing slash" $?
+  out="$(IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj" s.hs zz; echo x)"
+  [ "$out" = $'a#b\nx' ]; ok "config single key: a # inside quotes" $?
+  IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj/" --exists; ok "config --exists: repo name with a space and a trailing slash" $?
+}
+g_handoff7() {  # F2.23: cwd inside the git dir still resolves the work tree
+  ho_setup
+  local rm wt gd sg bare b nl
+  rm="$(hrepo "")"; mkdir -p "$rm/.git/harness/review/s"; gd="$rm/.git/harness/review/s"
+  hcase "F2.23 main: docs/designs file from cwd in git dir is denied" "$rm" Write "$(F "$rm/docs/designs/x.md")" 2 1 "" "" "$gd"
+  mcheck "handoff: F2.23 stderr names the drafter" "$err" drafter coder
+  hcase "F2.23 main: src file from cwd in git dir is denied" "$rm" Write "$(F "$rm/src/app.py")" 2 1 "" "" "$gd"
+  hcase "F2.23 main: relative x.md from cwd in git dir is a git dir file" "$rm" Write "$(F x.md)" 0 1 "" "" "$gd"
+  hcase "F2.23 main: worker stays allowed" "$rm" Write "$(F "$rm/docs/designs/x.md")" 0 1 a1 drafter "$gd"
+  hcase "F2.23 main: cwd at the git dir itself" "$rm" Write "$(F "$rm/src/app.py")" 2 1 "" "" "$rm/.git"
+  hrun "$rm" "$(hp Bash '{"command":"echo x > '"$rm"'/docs/designs/x.md"}' "$gd")"
+  [ "$rc" = 2 ]; ok "handoff: F2.23 main: Bash redirect from cwd in git dir is denied" $?
+  hrun "$rm" "$(hp Bash '{"command":"echo x > out.md"}' "$gd")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 main: Bash redirect to a git dir file is allowed" $?
+  # linked worktree: the log goes to the worktree's own git dir
+  git -C "$rm" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m i
+  wt="$fresh/wt.$$.$RANDOM"; git -C "$rm" worktree add -q "$wt" -b wtb 2>/dev/null
+  wt="$(cd "$wt" && pwd -P)"; printf '[test]\nunit = "true"\n' > "$wt/harness.toml"
+  b="$(git -C "$wt" rev-parse --absolute-git-dir)"; mkdir -p "$b/harness/review/s"
+  hrun "$wt" "$(hp Write "$(F "$wt/docs/designs/x.md")" "$b/harness/review/s")"
+  [ "$rc" = 2 ]; ok "handoff: F2.23 worktree: docs/designs file from cwd in its git dir is denied" $?
+  [ -f "$b/harness/gate.log" ]; ok "handoff: F2.23 worktree: log goes to the worktree git dir" $?
+  hrun "$wt" "$(hp Write "$(F x.md)" "$b/harness/review/s")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 worktree: relative file in git dir is allowed" $?
+  # fail open: bare repo, separate git dir, no repo
+  bare="$fresh/bare.$$.$RANDOM"; git init -q --bare "$bare"; mkdir -p "$bare/refs/x"
+  hrun "$rm" "$(hp Write "$(F "$rm/src/app.py")" "$bare/refs/x")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 bare repo stays fail open" $?
+  sg="$fresh/sg.$$.$RANDOM"; mkdir -p "$sg"; git init -q --separate-git-dir "$sg/g" "$sg/w"
+  printf '[test]\nunit = "true"\n' > "$sg/w/harness.toml"
+  hrun "$rm" "$(hp Write "$(F "$sg/w/src/app.py")" "$sg/g/refs")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 separate git dir stays fail open" $?
+  nl="$(mktemp -d "$fresh/nr.XXXXXX")"
+  hrun "$rm" "$(hp Write "$(F "$nl/a.txt")" "$nl")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 no repo stays fail open" $?
+}
+g_handoff6() {  # coordinator-hands-off review fixes
+  ho_setup
+  local ra rb pb th stub err2 t1 t2 line nm up px
+  # fix 1: case and symlink bypass of the protected config
+  ra="$(hrepo '[handoff]\nallow = "*"\n')"
+  hcase "fix1 Harness.toml under allow *" "$ra" Write "$(F Harness.toml)" 2 1
+  hcase "fix1 HARNESS.TOML under allow *" "$ra" Write "$(F HARNESS.TOML)" 2 1
+  ln -s harness.toml "$ra/hl"
+  hcase "fix1 symlink hl to harness.toml under allow *" "$ra" Write "$(F hl)" 2 1
+  hcase "fix1 a worker writes Harness.toml" "$ra" Write "$(F Harness.toml)" 0 1 a1 coder
+  rb="$(mktemp -d "$fresh/h.XXXXXX")"; git -C "$rb" init -q; nm="${rb##*/}"
+  mkdir "$hih/harness"; printf '[handoff]\nallow = "STATE.md"\n' > "$hih/harness/$nm.toml"
+  up="$(printf '%s' "$nm" | tr '[:lower:]' '[:upper:]')"
+  hcase "fix1 upper-cased home config name" "$rb" Write "$(F "$hih/harness/$up.toml")" 2 1
+  # fix 2: forged gate.log lines
+  hcase "fix2 newline in file_path adds one log line" "$r1" Write "$(F 'src/a\n12:00:00 agent=coder tool=Write path=x allowed')" 2 1
+  hlog "fix2 that line starts with the time and agent=" "$r1" 'agent=.*'
+  hcase "fix2 newline in agent_type adds one log line" "$r1" Write "$(F src/a)" 0 1 a1 'coder\n12:00:00 agent=main tool=Write path=x allowed'
+  hlog "fix2 the agent_type line starts with the time and agent=" "$r1" 'agent=coder 12:00:00 .*'
+  # fix 3: relative IONIAN_HOME is taken against the hook's working directory
+  pb="$(mktemp -d "$fresh/pb.XXXXXX")"; mkdir -p "$pb/repo" "$pb/ih/harness"; git -C "$pb/repo" init -q
+  printf '[handoff]\nallow = "STATE.md"\n' > "$pb/ih/harness/repo.toml"
+  err="$(printf '%s' "$(hp Edit "$(F "$pb/ih/harness/repo.toml")" "$pb/repo")" | (cd "$pb/repo" && IONIAN_HOME=../ih bash "$H" 2>&1 >/dev/null))"; rc=$?
+  ok "fix3 relative IONIAN_HOME: Edit of the home config exits 2" "$([ "$rc" = 2 ]; echo $?)"
+  # pins
+  hrun "$r1" "$(hp Write "$(F docs/designs/x.md)" "$r1")"
+  [ "$rc" = 2 ] && [ "$err" = 'Hand-off gate: the main thread does not write files in the repo (docs/designs/x.md). Dispatch the "ionian-harness:drafter" agent with a brief for this spec, then run the spec-review skill on the result.' ]; ok "pin: denial text (a) byte for byte" $?
+  hrun "$r1" "$(hp Write "$(F src/app.py)" "$r1")"
+  [ "$rc" = 2 ] && [ "$err" = 'Hand-off gate: the main thread does not write files in the repo (src/app.py). Dispatch the "ionian-harness:coder" agent with a brief holding the goal, the files, the acceptance checks and the test command. When it returns, dispatch "ionian-harness:reviewer" on the resulting commit, then compare both reports with the user'"'"'s requirements before you report.' ]; ok "pin: denial text (b) byte for byte" $?
+  stub="$(mktemp -d "$fresh/st.XXXXXX")"; mkdir "$stub/hooks" "$stub/lib"
+  cp "$ROOT/hooks/handoff-gate.sh" "$stub/hooks/"; cp "$ROOT/lib/config.sh" "$stub/lib/"
+  printf 'write_targets() { printf "write\\t%%s\\nwrite\\t%%s\\n" "$STUB_A" "$STUB_B"; }\n' > "$stub/lib/write-targets.sh"
+  sr() {  # stub-a stub-b: a Bash command through the gate with the stub parser; sets rc, err
+    err="$(printf '%s' "$(hp Bash '{"command":"echo x > y"}' "$r1")" | (cd "$r1" && STUB_A="$1" STUB_B="$2" IONIAN_HOME="$hih" bash "$stub/hooks/handoff-gate.sh" 2>&1 >/dev/null))"; rc=$?
+  }
+  sr STATE.md /tmp/o
+  [ "$rc" = 0 ]; ok "pin: two allowed targets exit 0" $?
+  hlog "pin: the first target is logged when allowed" "$r1" 'agent=main tool=Bash path=STATE\.md allowed'
+  sr /tmp/o src/app.py
+  [ "$rc" = 2 ] && [[ $err == *"(src/app.py)"* ]]; ok "pin: the denial names the denied second target" $?
+  hlog "pin: the log names the denied second target" "$r1" 'agent=main tool=Bash path=src/app\.py DENIED'
+  hrun "$r1" "$(hp Write "$(F src/app.py)" "")"
+  [ "$rc" = 0 ]; ok "pin: an empty cwd exits 0" $?
+  hlog "pin: an empty cwd logs note=no-cwd" "$r1" 'agent=main tool=Write path=- allowed note=no-cwd'
+  th="$(mktemp -d "$fresh/th.XXXXXX")"
+  err="$(printf '%s' "$(hp Write "$(F '~/n.txt')" "$r1")" | (cd "$r1" && HOME="$th" IONIAN_HOME="$hih" bash "$H" 2>&1 >/dev/null))"; rc=$?
+  [ "$rc" = 0 ]; ok "pin: ~/ file_path resolves under HOME and exits 0" $?
+  line=""; while IFS= read -r px; do line="$px"; done < "$r1/.git/harness/gate.log"
+  [[ $line == *" agent=main tool=Write path=$th/n.txt allowed" ]]; ok "pin: ~/ file_path is logged as the absolute path under HOME" $?
+  hrun "$r1" "$(hp Write "$(F 'src/a\nb')" "$r1")"
+  [ "$rc" = 2 ] && [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ]; ok "fix7 a newline in a denied path leaves a one-line denial" $?
+  hcase "pin: the work-tree root is denied" "$r1" Write "$(F .)" 2 1
+  hlog "pin: the work-tree root logs path=." "$r1" 'agent=main tool=Write path=\. DENIED'
+  hcase "pin: enabled = no leaves the gate on" "$(hrepo '[handoff]\nenabled = "no"\n')" Write "$(F src/app.py)" 2 1
+  hcase "pin: enabled = False leaves the gate on" "$(hrepo '[handoff]\nenabled = "False"\n')" Write "$(F src/app.py)" 2 1
+  t1="$(jq -r '.hooks.PreToolUse[].hooks[].command | select(contains("handoff-gate"))' "$ROOT/hooks/hooks.json")"
+  [ "$t1" = 'bash -n "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh" 2>/dev/null || exit 0; bash "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh"' ]; ok "pin: hooks.json hand-off command string" $?
+}
+g_wscripts() {  # coordinator-hands-off F3.14 to F3.18: inline python and node scripts
+  ho_setup
+  local tb nl2 wr cmd body i t0 t1
+  . "$ROOT/lib/write-targets.sh"
+  tb="$(printf '\t')"; wr="write$tb"; nl2='
+'
+  ws() {  # command, wanted output; the command is the check name
+    local g; g="$(write_targets /w "$1")"; n=$((n+1))
+    if [ "$g" = "$2" ]; then echo "ok   wscripts: $1"; else echo "FAIL wscripts: $1: got [$g] want [$2]"; fail=1; fi
+  }
+  # F3.14 forms
+  ws "python3 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "python -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "/usr/bin/python3.12 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "env X=1 python3 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "sudo python3 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "node -e \"require('fs').writeFileSync('src/a.js','x')\"" "${wr}/w/src/a.js"
+  ws "node --eval \"require('fs').appendFileSync('src/a.js','x')\"" "${wr}/w/src/a.js"
+  ws "node18 -e \"fs.writeFile('src/a.js','x',cb)\"" "${wr}/w/src/a.js"
+  ws "python3 - <<'EOF'${nl2}import sys${nl2}open('src/a.py','w').write('x')${nl2}EOF" "${wr}/w/src/a.py"
+  ws "python3 - <<'EOF' 2>&1 | tail -3${nl2}open('src/a.py','w').write('x')${nl2}EOF" "${wr}/w/src/a.py"
+  ws "python3 <<EOF${nl2}open('src/a.py','w')${nl2}EOF${nl2}echo done" "${wr}/w/src/a.py"
+  ws "cd src && python3 -c \"open('a.py','w')\"" "${wr}/w/src/a.py"
+  ws "python3 - <<'EOF' a b c d e f g h i j k l m n o p q r s t | tail -3${nl2}open('src/a.py','w')${nl2}EOF" "${wr}/w/src/a.py"
+  ws "python3 -c \"s = 'it\\\\'s'; open('src/a.py','w')\"" "${wr}/w/src/a.py"
+  ws "bash -c \"python3 -c \\\"open('src/a.py','w')\\\"\"" "${wr}/w/src/a.py"
+  # F3.15 literal targets
+  ws "python3 -c \"open('src/a.py','a')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py','x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py','r+')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py','wb')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py', mode='w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"from pathlib import Path; Path('src/a.py').write_text('x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"Path('src/a.py').write_bytes(b'x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"Path('src/a.py').open('w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p='src/a.py'; open(p,'w').write('x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p = Path('src/a.py')${nl2}p.write_text('x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p = Path('src/a.py')${nl2}p.open('w')\"" "${wr}/w/src/a.py"
+  ws "node -e \"const p = 'src/a.js'; fs.writeFileSync(p, 'x')\"" "${wr}/w/src/a.js"
+  ws "node -e \"fs.promises.writeFile('src/a.js', 'x')\"" "${wr}/w/src/a.js"
+  ws "python3 -c \"open('/tmp/z','w')\"" "${wr}/tmp/z"
+  ws "python3 -c \"open('~/z','w')\"" "${wr}/w/./~/z"
+  # F3.16 no target: reads, computed paths, doubt, text that only looks like a write
+  ws "python3 -c \"open('src/a.py').read()\"" ''
+  ws "python3 -c \"open('src/a.py','r')\"" ''
+  ws "python3 -c \"open('src/a.py','rb')\"" ''
+  ws "python3 -c \"open('/tmp/o','w').write(open('src/a.py').read())\"" "${wr}/tmp/o"
+  ws "python3 -c \"import os; open(os.path.join('src','a.py'),'w')\"" ''
+  ws "python3 -c \"open(f'src/{x}.py','w')\"" ''
+  ws "python3 -c \"open('src/%s.py' % x,'w')\"" ''
+  ws "python3 -c \"import sys; open(sys.argv[1],'w')\"" ''
+  ws "python3 -c \"for p in ['src/a.py']: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}p='src/b.py'${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py' + x; open(p,'w')\"" ''
+  ws "python3 -c \"open(p,'w')\"" ''
+  ws "python3 -c \"# open('src/a.py','w')${nl2}print(1)\"" ''
+  ws "python3 -c \"print(\\\"open('src/a.py','w')\\\")\"" ''
+  ws "python3 -c \"s = '''${nl2}open('src/a.py','w')${nl2}'''\"" ''
+  ws "python3 -c \"open('a\\\\n','w')\"" ''
+  ws "node -e \"fs.writeFileSync(path.join('src','a.js'),'x')\"" ''
+  ws "node -e \"fs.writeFileSync(\\\`src/\\\${x}.js\\\`,'x')\"" ''
+  ws "node -e \"// fs.writeFileSync('src/a.js','x')${nl2}1\"" ''
+  ws "node -e \"console.log(fs.readFileSync('src/a.js'))\"" ''
+  ws "python3 fix.py" ''
+  ws "python3 -m json.tool src/a.json" ''
+  ws "python3 --version" ''
+  ws "echo \"open('src/a.py','w')\"" ''
+  ws "cat <<'EOF'${nl2}open('src/a.py','w')${nl2}EOF" ''
+  ws "python3 script.py <<'EOF'${nl2}open('src/a.py','w')${nl2}EOF" ''
+  # F3.16 a script that changes directory: relative literals are no targets, absolute ones are
+  ws "python3 -c \"import os; os.chdir('/tmp'); open('src/a.py','w')\"" ''
+  ws "python3 - <<'EOF'${nl2}import os, tempfile${nl2}with tempfile.TemporaryDirectory() as d:${nl2}    os.chdir(d)${nl2}    open('src/a.py','w')${nl2}EOF" ''
+  ws "python3 -c \"import contextlib; contextlib.chdir('/tmp'); open('src/a.py','w')\"" ''
+  ws "node -e \"process.chdir('/tmp'); fs.writeFileSync('src/a.js','x')\"" ''
+  ws "python3 -c \"import os; os.chdir('/tmp'); open('/w/src/a.py','w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"import os; os.chdir('/tmp'); p='src/a.py'; Path(p).write_text('x')\"" ''
+  ws "python3 -c \"# os.chdir('/tmp')${nl2}open('src/a.py','w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"print(\\\"os.chdir('/tmp')\\\"); open('src/a.py','w')\"" "${wr}/w/src/a.py"
+  # F3.16 a name bound again in any way is no literal
+  ws "python3 -c \"p='src/a.py'${nl2}(p, q) = ('/tmp/a', 2)${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}p, q = '/tmp/a', 2${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}q, p = 2, '/tmp/a'${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}[p, q] = ['/tmp/a', 2]${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}*p, q = ['/tmp/a', 2]${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}(p := '/tmp/a')${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}for p in ['/tmp/a']: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}for q, p in z: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}with f() as p: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}with f() as (q, p): open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}import tmp as p${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}from tmp import p${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}def f(p): open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}def p(): pass${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}f = lambda p: open(p,'w')\"" ''
+  ws "node -e \"let p = 'src/a.js'; ({p} = o); fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; [p] = o; fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; [q, p] = o; fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"var p = 'src/a.js'; var {p} = o; fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; for (const p of xs) fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; function f(p) { fs.writeFileSync(p,'x') }\"" ''
+  ws "node -e \"let p = 'src/a.js'; xs.forEach((p) => fs.writeFileSync(p,'x'))\"" ''
+  ws "node -e \"let p = 'src/a.js'; try { f() } catch (p) { fs.writeFileSync(p,'x') }\"" ''
+  ws "node -e \"let p = 'src/a.js'; import {x as p} from 'm'; fs.writeFileSync(p,'x')\"" ''
+  ws "python3 -c \"import re,io${nl2}p='src/a.py'${nl2}open(p,'w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"for a in x: pass${nl2}p='src/a.py'${nl2}open(p,'w')\"" "${wr}/w/src/a.py"
+  # a call that only passes the name, or keyword arguments, is no rebinding
+  ws "python3 -c \"p='src/a.py'${nl2}s = f(p, x=1)${nl2}with open(p, mode='w') as g: pass\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p='src/a.py'${nl2}print(p, end='')${nl2}open(p,'w')\"" "${wr}/w/src/a.py"
+  # F3.17 through the gate: the same judgement as any other target
+  fb "F3.17 python3 -c into the tree" "$r1" "python3 -c \"open('src/app.py','w').write('x')\"" 2
+  fb "F3.17 python3 heredoc into the tree" "$r1" "python3 - <<'EOF'${nl2}open('src/app.py','w').write('x')${nl2}EOF" 2
+  fb "F3.17 node -e into the tree" "$r1" "node -e \"require('fs').writeFileSync('src/app.js','x')\"" 2
+  fb "F3.17 python3 writes /tmp" "$r1" "python3 -c \"open('/tmp/out.txt','w')\"" 0
+  fb "F3.17 python3 reads the tree, writes /tmp" "$r1" "python3 -c \"open('/tmp/o','w').write(open('src/app.py').read())\"" 0
+  fb "F3.17 python3 STATE.md is on the allow-list" "$r1" "python3 -c \"open('STATE.md','w')\"" 0
+  fb "F3.17 python3 harness.toml is protected" "$r6" "python3 -c \"open('harness.toml','w')\"" 2
+  fb "F3.17 python3 inside .git" "$r1" "python3 -c \"open('.git/info/exclude','a')\"" 0
+  fb "F3.17 python3 after cd src" "$r1" "cd src && python3 -c \"open('a.py','w')\"" 2
+  fb "F3.17 python3 after cd /tmp" "$r1" "cd /tmp && python3 -c \"open('a.py','w')\"" 0
+  fb "F3.17 a worker writes through python3" "$r1" "python3 -c \"open('src/app.py','w')\"" 0 a1 coder
+  FBNAME=drafter FBNOT=coder fb "F3.17 python3 into docs/designs" "$r1" "python3 -c \"open('docs/designs/x.md','w')\"" 2
+  # F3.18 a long heredoc stays fast
+  body=""; for i in $(seq 1 480); do body="$body    rows.append({'name': name, 'value': compute(x, 3)})  # add a row${nl2}"; done
+  cmd="python3 - <<'EOF'${nl2}${body}open('src/z.py','w')${nl2}EOF"
+  t0=$(date +%s); body="$(write_targets /w "$cmd")"; t1=$(date +%s)
+  [ "$body" = "${wr}/w/src/z.py" ]; ok "wscripts: F3.18 a 50k heredoc still finds its target" $?
+  [ $((t1 - t0)) -le 3 ]; ok "wscripts: F3.18 a 50k heredoc takes 3 s at most" $?
+}
+g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
+  local vb va tb wr rv nl2 err d got lw
+  vb="$(compgen -v)"
+  . "$ROOT/lib/write-targets.sh"
+  va="$(compgen -v)"
+  [ "$vb" = "$va" ]; ok "wtargets: sourcing defines no variables" $?
+  tb="$(printf '\t')"; wr="write$tb"; rv="remove$tb"; nl2='
+'
+  wt() {  # command, wanted output, [cwd]: the command is the check name
+    local g; g="$(write_targets "${3-/w}" "$1")"; n=$((n+1))
+    if [ "$g" = "$2" ]; then echo "ok   wtargets: $1"; else echo "FAIL wtargets: $1: got [$g] want [$2]"; fail=1; fi
+  }
+  got="$(bash "$ROOT/lib/write-targets.sh" /w 'echo x > a')"; [ "$got" = "${wr}/w/a" ]; ok "wtargets: CLI form prints the target" $?
+  err="$(for c in 'echo "unterminated' 'cat <<EOF' '>' "echo 'abc" 'echo $(' '))((' 'echo `x'; do write_targets /w "$c" 2>&1 >/dev/null; done)"
+  [ -z "$err" ]; ok "wtargets: garbage input prints nothing on stderr" $?
+  write_targets /w '>' >/dev/null; ok "wtargets: returns 0 on garbage" $?
+  wt 'echo ok > a; echo "x' "${wr}/w/a"
+  wt 'echo x > "a' ''
+  # F3.1
+  wt "sed -i 's/a/b/' src/app.py" "${wr}/w/src/app.py"
+  wt "sed -i '' 's/a/b/' src/app.py" "${wr}/w/src/app.py"
+  wt "perl -pi -e 's/a/b/' src/app.py" "${wr}/w/src/app.py"
+  wt "sed -n '1,5p' src/app.py" ''
+  wt "sed 's/a/b/' f" ''
+  # F3.2
+  wt 'echo x > src/out.txt' "${wr}/w/src/out.txt"
+  wt 'echo x >> src/out.txt' "${wr}/w/src/out.txt"
+  wt 'echo x > /dev/null' ''
+  wt 'make 2>&1 > /dev/null' ''
+  wt 'echo x > /tmp/out.txt' "${wr}/tmp/out.txt"
+  # F3.3
+  wt 'echo x | tee src/out.txt' "${wr}/w/src/out.txt"
+  wt 'tee -a src/out.txt < in.txt' "${wr}/w/src/out.txt"
+  wt 'tee /tmp/out.txt' "${wr}/tmp/out.txt"
+  wt 'tee -- -a b' "${wr}/w/-a${nl2}${wr}/w/b"
+  # F3.4
+  wt 'cp /tmp/a.py src/app.py' "${wr}/w/src/app.py"
+  wt 'mv /tmp/a.py src/app.py' "${rv}/tmp/a.py${nl2}${wr}/w/src/app.py"
+  wt 'cp src/app.py /tmp/app.py' "${wr}/tmp/app.py"
+  # F3.5
+  wt 'echo x > STATE.md' "${wr}/w/STATE.md"
+  # F3.6
+  wt 'git commit -m "a > b"' ''
+  wt 'git merge feature' ''
+  wt 'git stash' ''
+  wt 'git checkout main' ''
+  wt 'echo "a > b"' ''
+  # F3.7
+  wt 'python3 fix.py' ''
+  wt 'git apply fix.patch' ''
+  wt 'f=src/app.py; echo x > $f' ''
+  # F3.10
+  wt 'cd src && echo x > out.txt' "${wr}/w/src/out.txt"
+  wt 'cd /tmp && echo x > out.txt' "${wr}/tmp/out.txt"
+  wt 'echo a & echo b > c' "${wr}/w/c"
+  wt 'make 2>&1 && echo x > d' "${wr}/w/d"
+  wt 'false || echo x > d' "${wr}/w/d"
+  wt 'echo a | cat > d' "${wr}/w/d"
+  wt 'echo a |& cat > d' "${wr}/w/d"
+  # F3.11
+  wt 'make 2> src/err.log' "${wr}/w/src/err.log"
+  wt 'make &> src/all.log' "${wr}/w/src/all.log"
+  wt 'echo x >| src/out.txt' "${wr}/w/src/out.txt"
+  wt 'make 2>&1' ''
+  wt 'make 2> /dev/null' ''
+  # F3.12
+  wt 'git log > src/x.txt' "${wr}/w/src/x.txt"
+  wt 'git log' ''
+  # F3.13
+  wt 'rm harness.toml' "${rv}/w/harness.toml"
+  wt 'mv harness.toml /tmp/x' "${rv}/w/harness.toml${nl2}${wr}/tmp/x"
+  wt 'mv /tmp/x harness.toml' "${rv}/tmp/x${nl2}${wr}/w/harness.toml"
+  wt 'rm /abs/home/harness/w.toml' "${rv}/abs/home/harness/w.toml"
+  wt 'rm src/app.py' "${rv}/w/src/app.py"
+  # redirect forms
+  wt 'echo x >out' "${wr}/w/out"
+  wt 'make 2>err' "${wr}/w/err"
+  wt 'make &>>all' "${wr}/w/all"
+  wt 'make >&file' "${wr}/w/file"
+  wt 'make >&2' ''
+  wt 'make 2>&-' ''
+  wt 'make >&-' ''
+  wt 'echo 2 > f' "${wr}/w/f"
+  wt 'echo x > "my file.txt"' "${wr}/w/my file.txt"
+  wt 'echo x > ~/y' "${wr}$HOME/y"
+  wt 'echo x > a.*' "${wr}/w/a.*"
+  # quotes
+  wt "echo 'a > b'" ''
+  wt 'echo a\>b' ''
+  wt 'echo "a \" > b"' ''
+  wt 'echo "a" > "b c"' "${wr}/w/b c"
+  wt 'echo x # > f' ''
+  # substitutions are opaque
+  wt 'echo $(echo x > a) > b' "${wr}/w/b"
+  wt 'echo `echo x > a` > b' "${wr}/w/b"
+  wt 'echo "$(echo x > a)" > b' "${wr}/w/b"
+  wt 'echo $(echo ")" > a) > b' "${wr}/w/b"
+  # heredocs and here-strings
+  wt "cat > f <<'EOF'${nl2}echo y > z${nl2}EOF" "${wr}/w/f"
+  wt "cat <<\"EOF\" > f${nl2}x > y${nl2}EOF${nl2}echo a > after" "${wr}/w/f${nl2}${wr}/w/after"
+  wt "cat <<-EOF > f${nl2}${tb}body > x${nl2}${tb}EOF${nl2}echo z > after" "${wr}/w/f${nl2}${wr}/w/after"
+  wt "cat <<EOF > f${nl2}echo y > z" "${wr}/w/f"
+  wt 'cat <<< "a > b"' ''
+  wt 'cat < in.txt' ''
+  wt "echo a${nl2}echo b > c" "${wr}/w/c"
+  # leading words
+  wt 'sudo sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'A=1 B=2 sed -i s/a/b/ f' "${wr}/w/f"
+  wt '/usr/bin/sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'gsed -i s/a/b/ f' "${wr}/w/f"
+  wt 'env A=1 nohup time rm f' "${rv}/w/f"
+  wt '{ rm f; }' "${rv}/w/f"
+  wt '(cd src && echo x > out.txt)' "${wr}/w/src/out.txt"
+  # sed and perl
+  wt 'sed -Ei s/a/b/ f' "${wr}/w/f"
+  wt 'sed -ni p f' "${wr}/w/f"
+  wt 'sed -i.bak -e s/a/b/ -e s/c/d/ a b' "${wr}/w/a${nl2}${wr}/w/b"
+  wt 'sed --in-place=.bak s/x/y/ f' "${wr}/w/f"
+  wt 'sed --in-place s/x/y/ f' "${wr}/w/f"
+  wt 'sed -i -f script.sed f' "${wr}/w/f"
+  wt 'sed -i s/x/y/ a b' "${wr}/w/a${nl2}${wr}/w/b"
+  wt 'perl -i.bak -pe s/a/b/ f' "${wr}/w/f"
+  wt 'perl -pi.bak -e s/a/b/ f' "${wr}/w/f"
+  wt 'perl -i script.pl f' "${wr}/w/f"
+  wt 'perl -ne print f' ''
+  wt 'perl -Mstrict -e 1 f' ''
+  wt 'perl -e "print 1" > x' "${wr}/w/x"
+  # cp and mv
+  wt 'cp -r a b dir/' "${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  wt 'cp a b dir' "${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  wt 'rm a 2>/dev/null' "${rv}/w/a"
+  wt 'cp -t dir a b' "${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  wt 'cp --target-directory=dir /x/a' "${wr}/w/dir/a"
+  wt 'mv -t dir a b' "${rv}/w/a${nl2}${rv}/w/b${nl2}${wr}/w/dir/a${nl2}${wr}/w/dir/b"
+  d="$(mktemp -d "$fresh/wt.XXXXXX")"; mkdir "$d/sub"
+  wt 'cp a.txt sub' "${wr}$d/sub/a.txt" "$d"
+  wt 'cp a.txt b.txt' "${wr}$d/b.txt" "$d"
+  wt "cp /tmp/a.txt $d/sub" "${wr}$d/sub/a.txt"
+  wt 'mv a.txt sub' "${rv}$d/a.txt${nl2}${wr}$d/sub/a.txt" "$d"
+  # rm
+  wt 'rm -rf -- a -b' "${rv}/w/a${nl2}${rv}/w/-b"
+  wt 'rm -r a b' "${rv}/w/a${nl2}${rv}/w/b"
+  # cd and unresolvable words
+  wt 'cd "$X" && echo x > rel' ''
+  wt 'cd "$X" && echo x > /tmp/abs' "${wr}/tmp/abs"
+  wt 'cd && echo x > y' "${wr}$HOME/y"
+  wt 'cd ~ && echo x > y' "${wr}$HOME/y"
+  wt 'cd - && echo x > y' "${wr}/w/y"
+  wt 'cd -P src && echo x > y' "${wr}/w/src/y"
+  wt 'cd .. && echo x > y' "${wr}/w/../y"
+  wt 'cd a; cd b; echo x > y' "${wr}/w/a/b/y"
+  wt 'echo x > $f' ''
+  wt 'echo x > "$f"' ''
+  wt "echo x > '\$f'" "${wr}/w/\$f"
+  wt 'echo x > `pwd`/f' ''
+  wt 'rm $f a' "${rv}/w/a"
+  wt 'cp $f dir/' ''
+  wt 'sed -i s/a/b/ "$f" g' "${wr}/w/g"
+  # F3 review fixes
+  wt 'if x; then sed -i s/a/b/ f; fi' "${wr}/w/f"
+  wt 'for x in a; do rm f; done' "${rv}/w/f"
+  wt 'while true; do echo x > o; done' "${wr}/w/o"
+  wt 'if grep -q a f; then echo ok; else tee g < f; fi' "${wr}/w/g"
+  wt 'fi; done; esac' ''
+  wt 'bash -c "echo x > f"' "${wr}/w/f"
+  wt 'sh -c "sed -i s/a/b/ f"' "${wr}/w/f"
+  wt 'sudo dash -c "rm f"' "${rv}/w/f"
+  wt 'zsh -ec "rm f"' "${rv}/w/f"
+  wt "bash -lc 'cd src && echo x > o'" "${wr}/w/src/o"
+  wt 'eval "rm harness.toml"' "${rv}/w/harness.toml"
+  wt "bash -c \"bash -c \\\"bash -c 'echo x > deep'\\\"\"" ''
+  wt 'bash script.sh > log' "${wr}/w/log"
+  wt 'sudo -u root tee f' "${wr}/w/f"
+  wt 'env -i sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'sudo -E -u root sed -i s/a/b/ f' "${wr}/w/f"
+  wt 'env -u PATH A=1 rm x' "${rv}/w/x"
+  wt 'env -C /tmp rm x' "${rv}/tmp/x"
+  wt '(cd /tmp && true); echo x > out' "${wr}/w/out"
+  wt '(cd src && echo a > in1); echo b > in2' "${wr}/w/src/in1${nl2}${wr}/w/in2"
+  wt '{ cd src; echo x > o; }' "${wr}/w/src/o"
+  wt '( (cd a) ; echo x > b )' "${wr}/w/b"
+  wt "echo x > \"STATE.md${nl2}b\"" ''
+  wt "sed -i \\${nl2} s/a/b/ f" "${wr}/w/f"
+  wt "echo x \\${nl2}> f" "${wr}/w/f"
+  wt 'tee >(gzip > z) f' "${wr}/w/f"
+  wt 'echo x > f' '' ''
+  wt 'echo x > /tmp/f' "${wr}/tmp/f" ''
+  wt 'cp -T a b' "${wr}/w/b"
+  wt 'cp -T a /tmp' "${wr}/tmp"
+  wt "echo x > \"a\\${nl2}b\"" "${wr}/w/ab"
+  # review round 2
+  wt '/usr/bin/env tee f' "${wr}/w/f"
+  wt '/usr/bin/sudo /bin/tee f' "${wr}/w/f"
+  wt 'time -p rm x' "${rv}/w/x"
+  wt 'env -C /repo tee harness.toml' "${wr}/repo/harness.toml"
+  wt 'env --chdir=/repo tee f' "${wr}/repo/f"
+  wt 'env --chdir /repo tee f' "${wr}/repo/f"
+  wt 'env -C/repo tee f' "${wr}/repo/f"
+  wt 'env -C sub tee f; tee g' "${wr}/w/sub/f${nl2}${wr}/w/g"
+  wt 'sudo -D /tmp rm x' "${rv}/tmp/x"
+  wt 'env -C "$D" tee f' ''
+  wt 'eval "cd s"; tee f' "${wr}/w/s/f"
+  wt 'bash -c "cd s"; tee f' "${wr}/w/f"
+  lw="$(printf 'a%.0s' $(seq 1 10000))"
+  got="$(write_targets /w "echo $lw > f")"; [ "$got" = "${wr}/w/f" ]; ok "wtargets: a 10000-character command still parses" $?
+  lw="$(printf 'a%.0s' $(seq 1 100001))"
+  got="$(write_targets /w "echo $lw > f")"; [ -z "$got" ]; ok "wtargets: a command over 100000 characters gives no targets" $?
+  wt 'echo x > café.txt' "${wr}/w/café.txt"
+  ( unset LC_ALL; write_targets /w 'echo x > f' >/dev/null; [ -z "${LC_ALL+x}" ] ); ok "wtargets: LC_ALL does not leak" $?
+}
 g_descr() {  # the hosted Claude app rejects a skill or agent description that contains < or >
   local f bad=0
   for f in "$ROOT"/skills/*/SKILL.md "$ROOT"/agents/*.md; do
@@ -840,7 +1520,9 @@ run_group() {  # name: run the group in a subshell, output and counters to files
 }
 OUT="$TROOT/out"; mkdir "$OUT"
 groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_budgetb4 g_session g_commit1 g_commit2 g_commit3 g_commit4 g_secret g_ask1 g_ask2 g_ask3 g_fast"
+groups="$groups g_wscripts g_wtargets"   # coordinator-hands-off F3 parser, own line
 groups="$groups g_agents"   # coordinator-hands-off group, own line
+groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_handoff7 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
 groups="$groups g_descr"    # descriptions the hosted Claude app accepts
 for g in $groups; do run_group $g; done
 wait
