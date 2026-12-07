@@ -773,14 +773,23 @@ g_agents() {  # coordinator-hands-off F1, F4, F5: agent files and skill texts
   [[ "$(fm agents/drafter.md description)" == *"Dispatch when"*"spec to write or revise"* ]]; ok "agents/drafter: Dispatch when a spec to write or revise (F1.4)" $?
   has_all "agents/coder (F1.5)" agents/coder.md 'test first' 'STATUS: DONE' 'RED:' 'GREEN:' 'one commit per item' 'dependency manifests' 'follow the denial' 'ask.sh' 'BLOCKED'
   has_all "agents/reviewer (F1.6)" agents/reviewer.md 'read-only' 'file:line' 'no findings' 'prove the behaviour' 'smallest change' 'reuse what exists' 'surface nobody asked for' 'input handling' 'secrets' 'injection' 'auth' 'personal data in fixtures'
+  has_all "agents/coder orphans" agents/coder.md 'in the code this item changed' 'left unused' 'Code that was dead before this item stays' 'under CONCERNS'
+  has_all "agents/reviewer orphans" agents/reviewer.md 'trace to the brief' 'left unused'
   has_all "agents/drafter (F1.7)" agents/drafter.md '## Success criteria' 'Testability:' '[NEEDS CLARIFICATION' 'could not place' 'verbatim' 'Status: approved'
+  has_all "agents/drafter prose" agents/drafter.md '## Prose' 'ASD-STE100' 'controlled dictionary, does not apply' 'One idea per sentence.' 'At most 25 words per sentence.' 'stays within 20 words' 'Names stay exact.' 'State each rule once.' 'Count the words; do not estimate.'
   grep -qF 'ionian-harness:coder' skills/tdd/SKILL.md; ok "skills/tdd: points to ionian-harness:coder (F1.9)" $?
   [ "$(wc -l < skills/tdd/SKILL.md)" -le 25 ]; ok "skills/tdd: short pointer (F1.9)" $?
   [ ! -e skills/spec-draft/template.md ]; ok "skills/spec-draft/template.md is removed (F1.9)" $?
   has_all "skills/spec-draft (F4)" skills/spec-draft/SKILL.md 'at most five' 'Why it matters:' 'problem with evidence' 'every user requirement' 'every decision' 'rejected alternatives' 'assumptions' 'out of scope' 'ionian-harness:drafter' 'could not place' 'every requirement in the brief' 'spec-review' 'If the drafter cannot be dispatched, tell the user and stop.'
   ! grep -qE 'template\.md|You are the drafter|Copy ' skills/spec-draft/SKILL.md; ok "skills/spec-draft: no instruction to write the spec on the main thread (F4.4)" $?
   has_all "skills/spec-review (F5)" skills/spec-review/SKILL.md 'ionian-harness:drafter' 'fix list' 'Status: reviewed' 'Status: approved' 'verbatim' 'never into a reviewer dispatch' 'If the drafter cannot be dispatched, tell the user and stop.' 'findings 4, fixed 3, rejected 1'
-  ! grep -qP '\x{2013}|\x{2014}' agents/coder.md agents/reviewer.md agents/drafter.md skills/*/SKILL.md 2>/dev/null; ok "agents and skills: no em or en dashes" $?
+  dashscan() { LC_ALL=C grep -lI -e "$(printf '\342\200\223')" -e "$(printf '\342\200\224')" "$@" 2>&1; }   # bytes of U+2013 and U+2014; no -P, macOS grep has none
+  export -f dashscan
+  local dfix dhits
+  dfix="$(mktemp -d "$TMPDIR/dash.XXXXXX")"; printf 'a \342\200\224 b\n' > "$dfix/em.txt"
+  [ "$(dashscan "$dfix/em.txt")" = "$dfix/em.txt" ]; ok "dash scan: detects an em dash in a fixture" $?
+  dhits="$(git ls-files -z | xargs -0 bash -c 'dashscan "$@"' _ 2>&1)"
+  if [ -z "$dhits" ]; then ok "repo: no em or en dashes in tracked files" 0; else ok "repo: no em or en dashes in tracked files" 1; echo "     hits: $dhits"; fi
 }
 ho_setup() {  # coordinator-hands-off F2 and F3: shared fixture of the g_handoff1..5 groups, so they run in parallel (each group is its own subshell)
   H="$ROOT/hooks/handoff-gate.sh"; NONE='@@none@@'
@@ -1335,6 +1344,13 @@ g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   wt 'echo x > café.txt' "${wr}/w/café.txt"
   ( unset LC_ALL; write_targets /w 'echo x > f' >/dev/null; [ -z "${LC_ALL+x}" ] ); ok "wtargets: LC_ALL does not leak" $?
 }
+g_descr() {  # the hosted Claude app rejects a skill or agent description that contains < or >
+  local f bad=0
+  for f in "$ROOT"/skills/*/SKILL.md "$ROOT"/agents/*.md; do
+    grep -m1 '^description:' "$f" | grep -q '[<>]' && { echo "     has < or >: ${f#$ROOT/}"; bad=1; }
+  done
+  ok "plugin: no skill or agent description contains < or >" $bad
+}
 run_group() {  # name: run the group in a subshell, output and counters to files
   ( n=0; fail=0; "$1"; echo "$n $fail" > "$OUT/$1.rc" ) > "$OUT/$1.out" 2>&1 &
 }
@@ -1343,6 +1359,7 @@ groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_b
 groups="$groups g_wtargets"   # coordinator-hands-off F3 parser, own line
 groups="$groups g_agents"   # coordinator-hands-off group, own line
 groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
+groups="$groups g_descr"    # descriptions the hosted Claude app accepts
 for g in $groups; do run_group $g; done
 wait
 total=0

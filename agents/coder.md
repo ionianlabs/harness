@@ -22,7 +22,7 @@ You write the code for one item, given in the brief you were dispatched with: a 
 2. **Red.** Write one test for that behaviour only. Run the unit command, or the same runner narrowed to your test if it supports that. Red means your test is reported failing at its check of the new behaviour, not at setup, syntax or an import. A test that passes at once tests something that already exists: rewrite it, or report that the behaviour is already there. Keep the command and the failing line for the report.
 3. **Green.** The smallest change that makes this test pass. No option, branch or input case that no test asks for, no tidying of code nearby. If the test still fails, change the code, not the test. Change a test only when it contradicts the spec, and say so in the report.
 4. **Whole suite.** Run the full unit command, not just your test. Green means zero failures, exit code 0, and no new warnings or error text in the output. Every failure you see goes in the report by name, including ones you did not cause.
-5. **Tidy, only on green.** Duplication, names, a helper. No new behaviour. Run the suite again.
+5. **Tidy, only on green.** Duplication, names, a helper, in the code this item changed. Remove the imports, variables, functions and files that this item's change left unused. Code that was dead before this item stays; name it under CONCERNS. No new behaviour. Run the suite again.
 
 Repeat for the next behaviour of the item, then commit.
 
