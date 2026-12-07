@@ -588,11 +588,11 @@ _wt_bind() {  # name, kind (any or p): bidx = the string index of the one plain 
   # assigned once: any other binding makes the name unreliable: assignment (also augmented or walrus),
   # tuple, list, starred or destructuring targets, loop variables, as, import, def, class, function and
   # lambda parameters, arrow parameters, catch
-  local bnd='[^A-Za-z0-9_.$]' nid='[^A-Za-z0-9_]' tg='[][A-Za-z0-9_,(){}:*.$ '"$tab"']'
-  re="(^|$bnd)($nm[ $tab]*([-+*/%|&^@:]|//|\\*\\*|>>|<<)?=([^=]|\$)|(for|as|global|nonlocal|catch|import|class)[ $tab(]+([^$nl;:=]*$bnd)?$nm($nid|\$)|(def|lambda|function)[^$nl]*[(, $tab]$nm[,) $tab=:(]|\\(([^()$nl]*$bnd)?$nm($nid[^()$nl]*)?\\)[ $tab]*=>)"
+  local bnd='[^A-Za-z0-9_.$]' bl="[^A-Za-z0-9_.\$$nl]" nid='[^A-Za-z0-9_]' tg='[][A-Za-z0-9_,(){}:*.$ '"$tab"']'
+  re="(^|$bnd)($nm[ $tab]*([-+*/%|&^@:]|//|\\*\\*|>>|<<)?=([^=]|\$)|(for|as|global|nonlocal|catch|import|class)[ $tab(]+([^$nl;:=]*$bl)?$nm($nid|\$)|(def|lambda|function)[^$nl]*[(, $tab]$nm[,) $tab=:(]|\\(([^()$nl]*$bl)?$nm($nid[^()$nl]*)?\\)[ $tab]*=>)"
   r=$sk
   while [[ $r =~ $re ]] && [ "$cnt" -lt 2 ]; do cnt=$((cnt+1)); r=${r#*"${BASH_REMATCH[0]}"}; done
-  re="(^|[$nl;])[ $tab]*($tg*$bnd)?$nm($nid$tg*)?=([^=]|\$)"   # a compound target: the left side holds a comma, bracket or star
+  re="(^|[$nl;])[ $tab]*($tg*$bl)?$nm($nid$tg*)?=([^=]|\$)"   # a compound target: the left side holds a comma, bracket or star
   r=$sk
   while [[ $r =~ $re ]] && [ "$cnt" -lt 2 ]; do
     m=${BASH_REMATCH[0]}; r=${r#*"$m"}

@@ -1273,6 +1273,8 @@ g_wscripts() {  # coordinator-hands-off F3.14 to F3.18: inline python and node s
   ws "node -e \"let p = 'src/a.js'; xs.forEach((p) => fs.writeFileSync(p,'x'))\"" ''
   ws "node -e \"let p = 'src/a.js'; try { f() } catch (p) { fs.writeFileSync(p,'x') }\"" ''
   ws "node -e \"let p = 'src/a.js'; import {x as p} from 'm'; fs.writeFileSync(p,'x')\"" ''
+  ws "python3 -c \"import re,io${nl2}p='src/a.py'${nl2}open(p,'w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"for a in x: pass${nl2}p='src/a.py'${nl2}open(p,'w')\"" "${wr}/w/src/a.py"
   # a call that only passes the name, or keyword arguments, is no rebinding
   ws "python3 -c \"p='src/a.py'${nl2}s = f(p, x=1)${nl2}with open(p, mode='w') as g: pass\"" "${wr}/w/src/a.py"
   ws "python3 -c \"p='src/a.py'${nl2}print(p, end='')${nl2}open(p,'w')\"" "${wr}/w/src/a.py"
