@@ -1076,6 +1076,42 @@ g_config() {  # lib/config.sh --get mode
   [ "$out" = $'a#b\nx' ]; ok "config single key: a # inside quotes" $?
   IONIAN_HOME="$d/ih" bash "$CF" "$d/my proj/" --exists; ok "config --exists: repo name with a space and a trailing slash" $?
 }
+g_handoff7() {  # F2.23: cwd inside the git dir still resolves the work tree
+  ho_setup
+  local rm wt gd sg bare b nl
+  rm="$(hrepo "")"; mkdir -p "$rm/.git/harness/review/s"; gd="$rm/.git/harness/review/s"
+  hcase "F2.23 main: docs/designs file from cwd in git dir is denied" "$rm" Write "$(F "$rm/docs/designs/x.md")" 2 1 "" "" "$gd"
+  mcheck "handoff: F2.23 stderr names the drafter" "$err" drafter coder
+  hcase "F2.23 main: src file from cwd in git dir is denied" "$rm" Write "$(F "$rm/src/app.py")" 2 1 "" "" "$gd"
+  hcase "F2.23 main: relative x.md from cwd in git dir is a git dir file" "$rm" Write "$(F x.md)" 0 1 "" "" "$gd"
+  hcase "F2.23 main: worker stays allowed" "$rm" Write "$(F "$rm/docs/designs/x.md")" 0 1 a1 drafter "$gd"
+  hcase "F2.23 main: cwd at the git dir itself" "$rm" Write "$(F "$rm/src/app.py")" 2 1 "" "" "$rm/.git"
+  hrun "$rm" "$(hp Bash '{"command":"echo x > '"$rm"'/docs/designs/x.md"}' "$gd")"
+  [ "$rc" = 2 ]; ok "handoff: F2.23 main: Bash redirect from cwd in git dir is denied" $?
+  hrun "$rm" "$(hp Bash '{"command":"echo x > out.md"}' "$gd")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 main: Bash redirect to a git dir file is allowed" $?
+  # linked worktree: the log goes to the worktree's own git dir
+  git -C "$rm" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m i
+  wt="$fresh/wt.$$.$RANDOM"; git -C "$rm" worktree add -q "$wt" -b wtb 2>/dev/null
+  wt="$(cd "$wt" && pwd -P)"; printf '[test]\nunit = "true"\n' > "$wt/harness.toml"
+  b="$(git -C "$wt" rev-parse --absolute-git-dir)"; mkdir -p "$b/harness/review/s"
+  hrun "$wt" "$(hp Write "$(F "$wt/docs/designs/x.md")" "$b/harness/review/s")"
+  [ "$rc" = 2 ]; ok "handoff: F2.23 worktree: docs/designs file from cwd in its git dir is denied" $?
+  [ -f "$b/harness/gate.log" ]; ok "handoff: F2.23 worktree: log goes to the worktree git dir" $?
+  hrun "$wt" "$(hp Write "$(F x.md)" "$b/harness/review/s")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 worktree: relative file in git dir is allowed" $?
+  # fail open: bare repo, separate git dir, no repo
+  bare="$fresh/bare.$$.$RANDOM"; git init -q --bare "$bare"; mkdir -p "$bare/refs/x"
+  hrun "$rm" "$(hp Write "$(F "$rm/src/app.py")" "$bare/refs/x")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 bare repo stays fail open" $?
+  sg="$fresh/sg.$$.$RANDOM"; mkdir -p "$sg"; git init -q --separate-git-dir "$sg/g" "$sg/w"
+  printf '[test]\nunit = "true"\n' > "$sg/w/harness.toml"
+  hrun "$rm" "$(hp Write "$(F "$sg/w/src/app.py")" "$sg/g/refs")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 separate git dir stays fail open" $?
+  nl="$(mktemp -d "$fresh/nr.XXXXXX")"
+  hrun "$rm" "$(hp Write "$(F "$nl/a.txt")" "$nl")"
+  [ "$rc" = 0 ]; ok "handoff: F2.23 no repo stays fail open" $?
+}
 g_handoff6() {  # coordinator-hands-off review fixes
   ho_setup
   local ra rb pb th stub err2 t1 t2 line nm up px
@@ -1358,7 +1394,7 @@ OUT="$TROOT/out"; mkdir "$OUT"
 groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_budgetb4 g_session g_commit1 g_commit2 g_commit3 g_commit4 g_secret g_ask1 g_ask2 g_ask3 g_fast"
 groups="$groups g_wtargets"   # coordinator-hands-off F3 parser, own line
 groups="$groups g_agents"   # coordinator-hands-off group, own line
-groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
+groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_handoff7 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
 groups="$groups g_descr"    # descriptions the hosted Claude app accepts
 for g in $groups; do run_group $g; done
 wait

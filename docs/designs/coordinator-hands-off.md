@@ -108,6 +108,7 @@ Scenarios (each in a throwaway git repo with `harness.toml` present unless state
 - F2.20 Given `allow = " STATE.md , notes/*.md "`, when Write targets `STATE.md`, then exit 0 (whitespace around each glob is trimmed).
 - F2.21 Given Write to `harness.toml`, no `agent_id`, then exit 2 and stderr contains `coder`; the same with `allow = "harness.toml"` (the protection holds even if listed in `allow`).
 - F2.22 Given `IONIAN_HOME` set to a temp directory and no `harness.toml` in the repo, when Edit targets `$IONIAN_HOME/harness/<repo-name>.toml`, no `agent_id`, then exit 2 and the log path is that absolute path. Given `agent_id` `a1`, `agent_type` `coder`, Write to `harness.toml` exits 0.
+- F2.23 Given `cwd` is inside the git dir (for example `<repo>/.git/harness/review/s`, where the spec-review skill saves files), no `agent_id`, then the gate resolves the work tree that git dir belongs to and judges as in F2.1 to F2.22: `<repo>/docs/designs/x.md` exits 2 and stderr names the drafter, the relative `x.md` is a git dir file and exits 0, a worker exits 0, and the line goes to the same `gate.log`. For a linked worktree the work tree is the one named by the `gitdir` file in `<main>/.git/worktrees/<name>`. For a bare repository, a separate git dir, or a directory in no repo, the gate exits 0 as before.
 
 Testability: unit. Tested on its own by inline ok/FAIL lines in `tests/run.sh` that build a throwaway repo, pipe a fake payload into `hooks/handoff-gate.sh` and compare the exit code, grep stderr for the agent name and grep the log line; shows exit 2 or 0, the agent name and the log line.
 
@@ -192,3 +193,4 @@ none
 - Fixed after round 2, unreviewed: C2-1 rules inline in the agent files, skills become pointers, template folded into the drafter; R2-1 splitter description; R1-1 exact phrases for descriptions and checklist; `path=` for denied Bash; six one-line clarifications.
 - Approved (2026-11-09): the user replied "nice go" to the request "Say 'I approve coordinator-hands-off' to approve it as it stands, or tell me to run the extra review round first", approving it as it stands, without the extra round.
 - Amended (2026-11-10): implementation amendments recorded under Decisions; not re-reviewed.
+- Amended (2026-12-07): F2.23 added. Bug fix found by replaying real main-thread calls: with `cwd` inside the git dir the gate failed open. Within the approved behaviour (F2, F3 and SC1 already require the denial); not re-reviewed.

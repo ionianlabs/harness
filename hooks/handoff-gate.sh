@@ -33,9 +33,23 @@ fi
 
 if [ "$cwdok" != true ] || [ -z "$cwd" ]; then fallback_log "$label" "$tool" no-cwd; exit 0; fi
 
-gitout="$(git -C "$cwd" rev-parse --show-toplevel --absolute-git-dir 2>/dev/null)" || exit 0
-[[ $gitout == *$'\n'* ]] || exit 0
-top="${gitout%%$'\n'*}"; gdir="${gitout#*$'\n'}"
+if gitout="$(git -C "$cwd" rev-parse --show-toplevel --absolute-git-dir 2>/dev/null)"; then
+  [[ $gitout == *$'\n'* ]] || exit 0
+  top="${gitout%%$'\n'*}"; gdir="${gitout#*$'\n'}"
+else
+  # --show-toplevel fails with cwd inside a git dir (the spec-review skill saves files there):
+  # derive the work tree from the git dir. A bare repo or a separate git dir has none: fail open.
+  gdir="$(git -C "$cwd" rev-parse --absolute-git-dir 2>/dev/null)" || exit 0
+  case "$gdir" in
+    */.git) top="${gdir%/.git}" ;;
+    */.git/worktrees/*)
+      [[ ${gdir##*/.git/worktrees/} != */* ]] || exit 0
+      IFS= read -r top < "$gdir/gitdir" 2>/dev/null || exit 0   # the file names <work tree>/.git
+      [[ $top == */.git ]] || exit 0
+      top="${top%/.git}" ;;
+    *) exit 0 ;;
+  esac
+fi
 [ -n "$top" ] && [ -n "$gdir" ] || exit 0
 
 case "$0" in */*) here="${0%/*}/.." ;; *) here=.. ;; esac   # the plugin root, without a process start
