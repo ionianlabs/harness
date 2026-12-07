@@ -28,7 +28,7 @@ case "$tool" in Edit|Write|MultiEdit|NotebookEdit|Bash) ;; *) exit 0 ;; esac
 
 if [ "$tool" = Bash ]; then
   # a command with none of these words cannot be a write form this gate knows
-  [[ $cmd == *">"* || $cmd == *sed* || $cmd == *perl* || $cmd == *tee* || $cmd == *cp* || $cmd == *mv* || $cmd == *rm* ]] || exit 0
+  [[ $cmd == *">"* || $cmd == *python* || $cmd == *node* || $cmd == *sed* || $cmd == *perl* || $cmd == *tee* || $cmd == *cp* || $cmd == *mv* || $cmd == *rm* ]] || exit 0
 fi
 
 if [ "$cwdok" != true ] || [ -z "$cwd" ]; then fallback_log "$label" "$tool" no-cwd; exit 0; fi

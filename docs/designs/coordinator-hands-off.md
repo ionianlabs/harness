@@ -9,7 +9,7 @@ The harness is a Claude Code plugin (`README.md`). Its design (`CONCEPT.md`) is 
 
 ## Out of scope
 - Worktree flow, merge gate, `qa` agent and the `/fix`, `/change`, `/build` lanes (milestones 2 and 3 of `CONCEPT.md`).
-- Main-thread writes through interpreters (python, node, ruby), `git apply`, `patch`, and commands built from variables: a documented gap (F3).
+- Main-thread writes through ruby and other interpreters, python or node script files (`python3 x.py`) and computed paths in inline scripts, `git apply`, `patch`, and commands built from variables: a documented gap (F3). Inline python and node scripts that name their target literally are in scope (F3.14 to F3.18).
 - Enforcing that the reviewer runs after a coder commit. It is measured from the gate log (SC4), not enforced.
 - Other file-writing shell forms: deleting or moving files other than the two protected config paths (`rm`, the source of `mv`), `touch`, `ln`, `install`, `dd of=`, `truncate`.
 - Checking that a worker's type fits the path it writes (a drafter writing source, a coder writing a spec).
@@ -124,13 +124,18 @@ Scenarios (same setup and activation as F2; tool `Bash`, no `agent_id`, `tool_in
 - F3.4 `cp /tmp/a.py src/app.py` and `mv /tmp/a.py src/app.py` are denied; `cp src/app.py /tmp/app.py` exits 0.
 - F3.5 `echo x > STATE.md` exits 0 under the default allow-list, and the log line has `path=STATE.md` (an allowed command with a matched target logs that target).
 - F3.6 `git commit -m "a > b"`, `git merge feature`, `git stash`, `git checkout main` and `echo "a > b"` exit 0 (quoted text is not a redirect; git's own writes are not matched).
-- F3.7 `python3 -c "open('src/app.py','w').write('x')"`, `git apply fix.patch` and `f=src/app.py; echo x > $f` exit 0 (documented gap).
+- F3.7 `python3 fix.py` (a script file), `git apply fix.patch` and `f=src/app.py; echo x > $f` exit 0 (documented gap).
 - F3.8 With a worker payload (`agent_id` `a1`, `agent_type` `coder`), `sed -i 's/a/b/' src/app.py` exits 0.
 - F3.9 With `[handoff] enabled = "false"`, or with unparseable stdin, `echo x > src/out.txt` exits 0.
 - F3.10 `cd src && echo x > out.txt` is denied with target `src/out.txt`; `cd /tmp && echo x > out.txt` exits 0. Targets resolve against `cwd` as moved by `cd` segments. Commands are split at `;`, `&&`, `||`, a lone `&` and newlines outside quotes, unlike `hooks/read-gate.sh`, which splits only at `;`, `&` and newlines; an `&` inside `>&`, `&>` or `2>&1` does not split.
 - F3.11 `make 2> src/err.log`, `make &> src/all.log` and `echo x >| src/out.txt` are denied; `make 2>&1` and `make 2> /dev/null` exit 0.
 - F3.12 `git log > src/x.txt` is denied (git's own object writes are exempt, a redirect in a git command line is not); `git log` exits 0.
 - F3.13 `rm harness.toml`, `mv harness.toml /tmp/x`, `mv /tmp/x harness.toml` and `echo x > harness.toml` are denied, also with `allow = "harness.toml"`; with a temp `IONIAN_HOME`, `rm $IONIAN_HOME/harness/<repo-name>.toml` written out as its absolute path is denied; `rm src/app.py` exits 0 (documented gap).
+- F3.14 Inline python and node scripts are read for writes: `python`, `python3`, `python3.12`, `node` and `nodejs` (also by path, behind `env`, `sudo` or `cd ... &&`, and inside `bash -c`), with `-c` (python) or `-e`, `--eval`, `-p` (node), or a script on stdin by heredoc (`python3 - <<'EOF'`, `python3 <<EOF`, also followed by `| tail`). `python3 -c "open('src/app.py','w').write('x')"`, `node -e "require('fs').writeFileSync('src/app.js','x')"` and a heredoc `open('src/app.py','w')` are denied; a script file (`python3 fix.py`) stays a gap (F3.7).
+- F3.15 A write counts only when it names its target literally: `open('p', m)` with m `w`, `a`, `x` or `r+` (also with `b` or `t`, also `mode='w'`), `Path('p').write_text`, `.write_bytes` or `.open('w')`, and `writeFile`, `writeFileSync`, `appendFile`, `appendFileSync` with `'p'`. The same calls count through a name assigned once in the script to a plain string literal, or to `Path(literal)` (`p='src/a.py'` then `open(p,'w')`; `p=Path('src/a.py')` then `p.write_text`; `const p='src/a.js'`). A `~` in the literal is not expanded (`./~`).
+- F3.16 These exit 0: opening for reading (`open('src/a.py')`, mode `r`, `rb`); a script that reads an in-tree file and writes `/tmp`; a computed path (`os.path.join`, an f-string, `%`, `+`, `sys.argv`, a loop variable, a name assigned twice or not to a plain literal, a template literal with `${`); a string with a backslash; the call in a comment or inside another string (a script that prints `open('x','w')`); `python3 -m ...`; a heredoc that belongs to another command. When in doubt the gate allows.
+- F3.17 The targets pass the same judgement as F3.1 to F3.13: an in-tree target is denied (a `docs/designs` target names the drafter, any other the coder); `STATE.md`, `/tmp`, `.git` and a target after `cd /tmp` exit 0; a target after `cd src` resolves there; `harness.toml` is denied; a worker exits 0.
+- F3.18 For a heredoc of 50k characters the parser finishes in about 500 ms; a command with no such script costs no extra process start.
 
 Testability: unit. Tested on its own by one inline ok/FAIL line in `tests/run.sh` per scenario command, run through `hooks/handoff-gate.sh` in a throwaway repo; shows the exit code and, for the denials, `coder` in stderr.
 
@@ -194,3 +199,4 @@ none
 - Approved (2026-11-09): the user replied "nice go" to the request "Say 'I approve coordinator-hands-off' to approve it as it stands, or tell me to run the extra review round first", approving it as it stands, without the extra round.
 - Amended (2026-11-10): implementation amendments recorded under Decisions; not re-reviewed.
 - Amended (2026-12-07): F2.23 added. Bug fix found by replaying real main-thread calls: with `cwd` inside the git dir the gate failed open. Within the approved behaviour (F2, F3 and SC1 already require the denial); not re-reviewed.
+- Amended (2026-12-07): the user agreed to extend the approved behaviour ("yes to both", answering: should the gate also catch inline Python and Node scripts that write to a repo file named in the script). Evidence: a replay of 1385 real main-thread Bash calls found about 50 inline scripts writing into the work tree and passing. Out of scope and F3.7 narrowed, F3.14 to F3.18 added; not re-reviewed.

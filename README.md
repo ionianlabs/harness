@@ -18,7 +18,7 @@ Known limits:
 
 - The commit gate cannot see commands built from variables, or heredocs that run later.
 - The read gate does not count reads made with `<` or `$( )`.
-- The hand-off gate cannot see writes through interpreters (`python3 -c`, `node -e`), `git apply`, `patch`, targets held in variables, or writes inside `$( )`. It does not stop `rm` of any file except the two config paths.
+- The hand-off gate reads inline `python` and `node` scripts (`-c`, `-e`, a heredoc) and denies a write whose target the script names literally. It cannot see script files, computed paths, other interpreters, `git apply`, `patch`, targets held in variables, or writes inside `$( )`. It does not stop `rm` of any file except the two config paths.
 - I develop and test on macOS only.
 
 ## Install.

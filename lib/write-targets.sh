@@ -4,8 +4,9 @@
 # Pure bash string work (macOS bash 3.2 safe): no external process, no stderr, always exit 0.
 # It reports targets only; the allow/deny decision belongs to the caller. Shell keywords, sudo and env
 # options are skipped; bash/sh/zsh/dash -c strings and eval are parsed, at most 2 levels deep.
-# Documented gaps: writes inside $( ), backticks and process substitution; interpreters other than
-# those shells (python3 -c, node -e, perl -e without -i); strings deeper than 2 levels; git apply,
+# python and node scripts given by -c, -e, --eval or a heredoc on stdin count when they name a target literally.
+# Documented gaps: writes inside $( ), backticks and process substitution; script files and computed
+# paths in python or node; other interpreters (perl -e without -i); strings deeper than 2 levels; git apply,
 # patch, find -delete, xargs, touch, ln, dd, truncate, install; variables are not expanded.
 # Sourced: defines functions only. Executed: bash lib/write-targets.sh <cwd> <command>.
 #
@@ -42,7 +43,7 @@ _wt_pclose() {  # start (just after an opening paren): set pc to the matching cl
 
 _wt_push() {  # text, kind (w word, r write redirect, i input, h heredoc, s separator, g grouping), unresolvable
   T[nt]=$1; K[nt]=$2; U[nt]=$3; nt=$((nt+1))
-  case "$2" in s|g) if [ "$nt" -ge 16 ]; then _wt_consume; fi ;; esac
+  case "$2" in s|g) if [ "$nt" -ge 16 ] && [ "$nh" -eq 0 ]; then _wt_consume; fi ;; esac   # not while a heredoc body is unread
 }
 
 _wt_flush() {  # end the word in progress
@@ -58,16 +59,18 @@ _wt_fd() {  # before a redirect operator: a digits-only word in progress is its 
 }
 
 _wt_heredocs() {  # at a newline: skip the lines of every pending heredoc
-  local k=0 line rest
+  local k=0 line rest bs ls
   while [ "$k" -lt "$nh" ]; do
+    bs=$i; ls=$i; hbody=${s:$i}   # an unterminated heredoc runs to the end
     while [ "$i" -lt "$n" ]; do
+      ls=$i
       rest=${s:$i}
       line=${rest%%"$nl"*}
       i=$((i+${#line}+1))
       if [ "${HDd[$k]}" = '<<-' ]; then
         while [ "${line:0:1}" = "$tab" ]; do line=${line:1}; done
       fi
-      if [ "$line" = "${HD[$k]}" ]; then break; fi
+      if [ "$line" = "${HD[$k]}" ]; then hbody=${s:$bs:$((ls-bs))}; break; fi
     done
     k=$((k+1))
   done
@@ -92,8 +95,9 @@ _wt_tokenise() {
     esac
     case "$c" in
       ' '|"$tab") _wt_flush ;;
-      "$nl") _wt_flush; _wt_push '' s 0; i=$((i+1))
-             if [ "$nh" -gt 0 ]; then _wt_heredocs; fi
+      "$nl") _wt_flush; i=$((i+1)); hbody=
+             if [ "$nh" -gt 0 ]; then _wt_heredocs; HB[nt]=$hbody; HBS[nt]=1; fi   # the body rides on this newline token
+             _wt_push '' s 0
              continue ;;
       \\) if [ "$((i+1))" -ge "$n" ]; then i=$n; continue; fi
           nxt=${s:$((i+1)):1}
@@ -462,6 +466,206 @@ _wt_eval() {  # first argument index: the remaining words joined are one command
   return 0
 }
 
+# Inline interpreter scripts (python, node): a write counts only when it names its target literally,
+# directly or through a name assigned once to a plain string literal. Anything computed is no target,
+# and so is anything in doubt: the gate saves tokens and fails open.
+_wt_interp() {  # py or js, first argument index: find the script (-c, -e, --eval or stdin) and scan it
+  local lang=$1 a=$2 t
+  while [ "$a" -lt "$cn" ]; do
+    t=${CW[$a]}
+    case "$lang$t" in
+      py-c|py-[A-Za-z]*c|js-e|js--eval|js-p|js--print|js-pe|js-ep)
+        a=$((a+1))
+        if [ "$a" -lt "$cn" ] && [ "${CU[$a]}" != 1 ]; then _wt_script "$lang" "${CW[$a]}"; fi
+        return 0 ;;
+      js--eval=*) if [ "${CU[$a]}" != 1 ]; then _wt_script js "${t#--eval=}"; fi; return 0 ;;
+      py-m) return 0 ;;
+      py-W|py-X|js-r|js--require|js--import|js--loader|js--input-type|js-C|js--conditions) a=$((a+2)) ;;
+      py-|js-) break ;;
+      py--|js--) a=$((a+1)); [ "$a" -lt "$cn" ] && [ "${CW[$a]}" = - ] && break; return 0 ;;
+      py-*|js-*) a=$((a+1)) ;;
+      *) return 0 ;;   # a script file: a documented gap
+    esac
+  done
+  if [ -n "$cbody" ]; then _wt_script "$lang" "$cbody"; fi
+  return 0
+}
+
+_wt_upto() {  # literal, offset into r: fnd = the text from the offset up to the first literal, fok = 1 if it was found
+  local w=${r:$2:1024}   # a short window first: a slice of the whole rest costs a copy of it
+  case "$w" in *"$1"*) fnd=${w%%"$1"*}; fok=1; return 0 ;; esac
+  w=${r:$2}
+  case "$w" in *"$1"*) fnd=${w%%"$1"*}; fok=1 ;; *) fnd=$w; fok=0 ;; esac
+  return 0
+}
+
+_wt_scan() {  # py or js, script text: sk = the text without comments, each string literal replaced by a marker
+  local r=$2 i=0 j q dl run w body tail bad fnd fok bqt='`'
+  sk=; SV=(); SB=(); ns=0
+  while :; do
+    if [ "$i" -ge 4096 ]; then r=${r:$i}; i=0; fi   # indexing and copying cost the length of r: keep it short
+    w=${r:$i:256}
+    [ -n "$w" ] || break
+    if [ "$1" = py ]; then run=${w%%[\#\'\"]*}; else run=${w%%[/\'\"\`]*}; fi
+    if [ -n "$run" ]; then sk="$sk$run"; i=$((i+${#run})); continue; fi
+    q=${w:0:1}
+    case "$q" in
+      '#') _wt_upto "$nl" $i; i=$((i+${#fnd})); continue ;;   # the newline itself stays in the text
+      '/') case "${w:1:1}" in
+             /) _wt_upto "$nl" $i; i=$((i+${#fnd})); continue ;;
+             '*') _wt_upto '*/' $((i+2)); i=$((i+2+${#fnd})); if [ "$fok" = 1 ]; then i=$((i+2)); fi; sk="$sk "; continue ;;
+           esac
+           sk="$sk/"; i=$((i+1)); continue ;;
+    esac
+    dl="$q$q$q"; body=${w:1}; bad=0
+    if [ "${w:1:1}" != "$q" ] && [[ $body == *"$q"* ]] && body=${body%%"$q"*} && [[ $body != *'\'* && $q != "$bqt" ]]; then
+      i=$((i+${#body}+2))   # fast path: a short string with no escape inside the window
+    elif [ "$1" = py ] && [ "${w:0:3}" = "$dl" ]; then
+      body=; _wt_upto "$dl" $((i+3)); body=$fnd; i=$((i+3+${#fnd})); if [ "$fok" = 1 ]; then i=$((i+3)); fi
+    else
+      body=; j=$((i+1))
+      while :; do
+        _wt_upto "$q" $j; body="$body$fnd"; j=$((j+${#fnd}))
+        [ "$fok" = 1 ] || break
+        j=$((j+1))
+        tail=${fnd##*[!\\]}   # trailing backslashes: an odd count escapes the quote
+        if [ $(( ${#tail} % 2 )) = 1 ]; then body="$body$q"; continue; fi
+        break
+      done
+      i=$j
+    fi
+    case "$body" in *'\'*) bad=1 ;; esac
+    if [ "$q" = "$bqt" ]; then case "$body" in *'${'*) bad=1 ;; esac; fi
+    SV[ns]=$body; SB[ns]=$bad; sk="$sk$M$ns$E"; ns=$((ns+1))
+  done
+  return 0
+}
+
+_wt_keys() {  # key, handler: run the handler at each occurrence of key in sk, with LC the 120 characters before it and RC the 300 from it on
+  local r=$sk pre
+  while :; do
+    case "$r" in *"$1"*) ;; *) break ;; esac
+    pre=${r%%"$1"*}
+    if [ ${#pre} -gt 120 ]; then LC=${pre: -120}; else LC=$pre; fi
+    r=${r:${#pre}}
+    RC=${r:0:300}
+    r=${r:${#1}}
+    "$2"
+  done
+  return 0
+}
+
+_wt_wmode() {  # an open() mode that writes: w, a, x or a plus
+  case "$1" in ''|*[!rwaxbtU+]*) return 1 ;; esac
+  case "$1" in *[wax+]*) return 0 ;; esac
+  return 1
+}
+
+_wt_emitlit() {  # string index: a target when the string is a plain literal
+  local p=${SV[$1]}
+  [ "${SB[$1]}" != 1 ] || return 0
+  case "$p" in ''|*'$'*|*'`'*) return 0 ;; '~'|'~/'*) p="./$p" ;; esac   # neither python nor node expands ~
+  _wt_abs "$p"
+  if [ -n "$res" ]; then printf 'write\t%s\n' "$res"; fi
+  return 0
+}
+
+_wt_bind() {  # name, kind (any or p): bidx = the string index of the one plain literal the name is assigned
+  local nm=$1 re cnt=0 r id='[A-Za-z0-9_$]'
+  bidx=
+  if [ "$lang" = py ]; then
+    re="(^|[$nl;])[ $tab]*$nm[ $tab]*=[ $tab]*(${M}([0-9]+)${E}|(pathlib\.)?Path\([ $tab]*${M}([0-9]+)${E}[ $tab]*\))[ $tab]*(\$|[$nl;])"
+  else
+    re="(^|[^A-Za-z0-9_\$.])(const|let|var)[ $tab]+$nm[ $tab]*=[ $tab]*${M}([0-9]+)${E}[ $tab]*(\$|[$nl;])"
+  fi
+  [[ $sk =~ $re ]] || return 0
+  if [ "$lang" = py ]; then
+    if [ -n "${BASH_REMATCH[3]}" ]; then [ "$2" = any ] || return 0; bidx=${BASH_REMATCH[3]}; else bidx=${BASH_REMATCH[5]}; fi
+  else
+    [ "$2" = any ] || return 0; bidx=${BASH_REMATCH[3]}
+  fi
+  # assigned once: every other assignment, loop variable, parameter or global makes the name unreliable
+  re="(^|[^A-Za-z0-9_.\$])($nm[ $tab]*([-+*/%|&^@:]|//|\*\*|>>|<<)?=([^=]|\$)|(for|as|global|nonlocal)[ $tab]+$nm([^A-Za-z0-9_]|\$)|(def|lambda|function)[^$nl]*[(, $tab]$nm[,) $tab=:])"
+  r=$sk
+  while [[ $r =~ $re ]] && [ "$cnt" -lt 2 ]; do cnt=$((cnt+1)); r=${r#*"${BASH_REMATCH[0]}"}; done
+  [ "$cnt" = 1 ] || bidx=
+  return 0
+}
+
+_wt_emitvar() {  # name, kind: a target when the name is bound once to a literal
+  _wt_bind "$1" "$2"
+  if [ -n "$bidx" ]; then _wt_emitlit "$bidx"; fi
+  return 0
+}
+
+_wt_recv() {  # the text before a dot in LC: a name (rname) or Path(literal) (ridx)
+  local lc re
+  rname=; ridx=
+  [[ $LC =~ ^(.*)\.[\ $tab]*$ ]] || return 1
+  lc=${BASH_REMATCH[1]}
+  re="(^|[^A-Za-z0-9_.])($nmre)[ $tab]*\$"
+  if [[ $lc =~ $re ]]; then rname=${BASH_REMATCH[2]}; return 0; fi
+  re="(^|[^A-Za-z0-9_])Path\\([ $tab]*${M}([0-9]+)${E}[ $tab]*\\)[ $tab]*\$"
+  if [[ $lc =~ $re ]]; then ridx=${BASH_REMATCH[2]}; return 0; fi
+  return 1
+}
+
+_wt_recv_target() {  # kind of receiver wanted: emit the receiver's literal
+  if [ -n "$ridx" ]; then _wt_emitlit "$ridx"; elif [ -n "$rname" ]; then _wt_emitvar "$rname" p; fi
+}
+
+_wt_h_open() {  # open(S|name, [mode=]S), io.open(...), and receiver.open([mode=]S)
+  local re="^open\\(${ws}(${M}([0-9]+)${E}|($nmre))${ws},${ws}(mode${ws}=${ws})?${M}([0-9]+)${E}"
+  local lc1=${LC: -1}
+  if [[ $lc1 == "." ]]; then
+    re="^open\\(${ws}(mode${ws}=)?${ws}${M}([0-9]+)${E}"
+    if [[ $RC =~ $re ]] && _wt_wmode "${SV[${BASH_REMATCH[2]}]}" && _wt_recv; then _wt_recv_target; fi
+    return 0
+  fi
+  case "$lc1" in [A-Za-z0-9_]) return 0 ;; esac
+  if [[ $RC =~ $re ]]; then
+    _wt_wmode "${SV[${BASH_REMATCH[5]}]}" || return 0
+    if [ -n "${BASH_REMATCH[2]}" ]; then _wt_emitlit "${BASH_REMATCH[2]}"; else _wt_emitvar "${BASH_REMATCH[3]}" any; fi
+  fi
+  return 0
+}
+
+_wt_h_write() {  # receiver.write_text( and receiver.write_bytes(
+  local re="^write_(text|bytes)${ws}\\("
+  if [[ $RC =~ $re ]] && _wt_recv; then _wt_recv_target; fi
+  return 0
+}
+
+_wt_h_node() {  # fs write call with a literal or a once-assigned name as the first argument
+  local re="^(writeFile|appendFile)(Sync)?\\([ $tab$nl]*(${M}([0-9]+)${E}|($nmre))[ $tab$nl]*[,)]"
+  case "${LC: -1}" in [A-Za-z0-9_\$]) return 0 ;; esac
+  if [[ $RC =~ $re ]]; then
+    if [ -n "${BASH_REMATCH[4]}" ]; then _wt_emitlit "${BASH_REMATCH[4]}"; else _wt_emitvar "${BASH_REMATCH[5]}" any; fi
+  fi
+  return 0
+}
+
+_wt_script() {  # py or js, script text
+  local sk= ns=0 LC RC rname ridx bidx lang=$1 M=$'\002' E=$'\003' ws="[ $tab]*"
+  local -a SV SB
+  local nmre='[A-Za-z_][A-Za-z0-9_]*'
+  if [ "$lang" = py ]; then
+    case "$2" in *open*|*write_text*|*write_bytes*) ;; *) return 0 ;; esac
+  else
+    case "$2" in *writeFile*|*appendFile*) ;; *) return 0 ;; esac
+  fi
+  _wt_scan "$lang" "$2"
+  if [ "$lang" = py ]; then
+    _wt_keys open _wt_h_open
+    _wt_keys write_text _wt_h_write
+    _wt_keys write_bytes _wt_h_write
+  else
+    _wt_keys writeFile _wt_h_node
+    _wt_keys appendFile _wt_h_node
+  fi
+  return 0
+}
+
 _wt_cmd() {  # run the collected command words CW[0..cn-1]
   local b=0 w1 bn nm name envc=0 envd= envdu=1 savok savcwd
   while [ "$b" -lt "$cn" ]; do
@@ -505,6 +709,8 @@ _wt_cmd() {  # run the collected command words CW[0..cn-1]
     mv) _wt_cpmv mv $((b+1)) ;;
     bash|sh|zsh|dash) _wt_shc $((b+1)) ;;
     eval) _wt_eval $((b+1)) ;;
+    python|python[0-9]*) _wt_interp py $((b+1)) ;;
+    node|nodejs|node[0-9]*) _wt_interp js $((b+1)) ;;
   esac
   if [ "$envc" = 1 ]; then cwdok=$savok; cwd=$savcwd; fi
   return 0
@@ -517,23 +723,36 @@ _wt_consume() {  # run the tokens T[k..nt-1]; called at the end, and mid-stream 
       r) if [ "$((k+1))" -lt "$nt" ] && [ "${K[$((k+1))]}" = w ]; then
            _wt_redir "${T[$k]}" $((k+1)); k=$((k+1))
          fi ;;
-      i|h) if [ "$((k+1))" -lt "$nt" ] && [ "${K[$((k+1))]}" = w ]; then k=$((k+1)); fi ;;
-      s) _wt_cmd; cn=0 ;;
-      g) _wt_cmd; cn=0
+      i) if [ "$((k+1))" -lt "$nt" ] && [ "${K[$((k+1))]}" = w ]; then k=$((k+1)); fi ;;
+      h) chd=1; if [ "$((k+1))" -lt "$nt" ] && [ "${K[$((k+1))]}" = w ]; then k=$((k+1)); fi ;;
+      s) if [ "$chd" = 1 ]; then _wt_body_of $k; fi
+         _wt_cmd; cn=0; cbody=; chd=0 ;;
+      g) _wt_cmd; cn=0; cbody=; chd=0
          if [ "${T[$k]}" = '(' ]; then SC[sp]=$cwd; SO[sp]=$cwdok; sp=$((sp+1))
          elif [ "$sp" -gt 0 ]; then sp=$((sp-1)); cwd=${SC[$sp]}; cwdok=${SO[$sp]}
          fi ;;
     esac
     k=$((k+1))
   done
-  T=(); K=(); U=(); nt=0; k=0
+  T=(); K=(); U=(); HB=(); HBS=(); nt=0; k=0
+}
+
+_wt_body_of() {  # token index: cbody = the heredoc body that the first newline token at or after it carries
+  local j=$1
+  cbody=
+  while [ "$j" -lt "$nt" ]; do
+    if [ "${HBS[$j]-}" = 1 ]; then cbody=${HB[$j]}; return 0; fi
+    j=$((j+1))
+  done
+  return 0
 }
 
 _wt_main() {
   local s=$2 n i=0 w='' has=0 unres=0 wdig=1 bad=0 pc=0 nt=0 nh=0 k=0 cn=0 res=
   local cwd=$1 cwdok=0 tab nl depth=${3-0} sp=0
-  local -a T K U HD HDd CW CU SC SO
-  T=(); K=(); U=(); HD=(); HDd=(); CW=(); CU=(); SC=(); SO=()
+  local -a T K U HD HDd CW CU SC SO HB HBS
+  local hbody= cbody= chd=0
+  T=(); K=(); U=(); HD=(); HDd=(); CW=(); CU=(); SC=(); SO=(); HB=(); HBS=()
   tab=$'\t'
   nl=$'\n'
   n=${#s}

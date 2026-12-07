@@ -820,10 +820,10 @@ ho_setup() {  # coordinator-hands-off F2 and F3: shared fixture of the g_handoff
   r4="$(hrepo '[handoff]\nallow = "notes/*.md"\n')"; r5="$(hrepo '[handoff]\nenabled = "false"\n')"; r6="$(hrepo '[handoff]\nallow = "harness.toml"\n')"
   F() { printf '{"file_path":"%s"}' "$1"; }
   fb() {  # name repo command want_rc [agent_id agent_type]: a main-thread (or worker) Bash command through the real gate and the real parser
-    local c="$3"; c="${c//\\/\\\\}"; c="${c//\"/\\\"}"
+    local c="$3"; c="${c//\\/\\\\}"; c="${c//\"/\\\"}"; c="${c//$'\n'/\\n}"
     hrun "$2" "$(hp Bash "{\"command\":\"$c\"}" "$2" "$5" "$6")"
     ok "handoff e2e: $1 (exit $4)" "$([ "$rc" = "$4" ]; echo $?)"
-    [ "$4" = 2 ] && mcheck "handoff e2e: $1 names the coder" "$err" coder "$NONE"
+    [ "$4" = 2 ] && mcheck "handoff e2e: $1 names the ${FBNAME:-coder}" "$err" "${FBNAME:-coder}" "${FBNOT:-$NONE}"
   }
 }
 g_handoff1() {  # F2.1 to F2.6 and F3.1, F3.3
@@ -964,7 +964,7 @@ g_handoff4() {  # the Bash plumbing against a stub parser, F3.7 to F3.9
   jq -e '.hooks.PreToolUse | map(.matcher) | index("Edit|Write|MultiEdit|NotebookEdit|Bash") != null' "$ROOT/hooks/hooks.json" >/dev/null; ok "handoff: hooks.json has the PreToolUse entry" $?
   H="$ROOT/hooks/handoff-gate.sh"
   # F3.7 to F3.9 end to end
-  fb "F3.7 python3 -c (documented gap)" "$r1" "python3 -c \"open('src/app.py','w').write('x')\"" 0
+  fb "F3.7 python3 script file (documented gap)" "$r1" "python3 fix.py" 0
   fb "F3.7 git apply (documented gap)" "$r1" 'git apply fix.patch' 0
   fb "F3.7 target in a variable (documented gap)" "$r1" 'f=src/app.py; echo x > $f' 0
   fb "F3.8 worker sed -i" "$r1" "sed -i 's/a/b/' src/app.py" 0 a1 coder
@@ -1170,6 +1170,95 @@ g_handoff6() {  # coordinator-hands-off review fixes
   t1="$(jq -r '.hooks.PreToolUse[].hooks[].command | select(contains("handoff-gate"))' "$ROOT/hooks/hooks.json")"
   [ "$t1" = 'bash -n "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh" 2>/dev/null || exit 0; bash "${CLAUDE_PLUGIN_ROOT}/hooks/handoff-gate.sh"' ]; ok "pin: hooks.json hand-off command string" $?
 }
+g_wscripts() {  # coordinator-hands-off F3.14 to F3.18: inline python and node scripts
+  ho_setup
+  local tb nl2 wr cmd body i t0 t1
+  . "$ROOT/lib/write-targets.sh"
+  tb="$(printf '\t')"; wr="write$tb"; nl2='
+'
+  ws() {  # command, wanted output; the command is the check name
+    local g; g="$(write_targets /w "$1")"; n=$((n+1))
+    if [ "$g" = "$2" ]; then echo "ok   wscripts: $1"; else echo "FAIL wscripts: $1: got [$g] want [$2]"; fail=1; fi
+  }
+  # F3.14 forms
+  ws "python3 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "python -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "/usr/bin/python3.12 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "env X=1 python3 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "sudo python3 -c \"open('src/a.py','w').write('x')\"" "${wr}/w/src/a.py"
+  ws "node -e \"require('fs').writeFileSync('src/a.js','x')\"" "${wr}/w/src/a.js"
+  ws "node --eval \"require('fs').appendFileSync('src/a.js','x')\"" "${wr}/w/src/a.js"
+  ws "node18 -e \"fs.writeFile('src/a.js','x',cb)\"" "${wr}/w/src/a.js"
+  ws "python3 - <<'EOF'${nl2}import sys${nl2}open('src/a.py','w').write('x')${nl2}EOF" "${wr}/w/src/a.py"
+  ws "python3 - <<'EOF' 2>&1 | tail -3${nl2}open('src/a.py','w').write('x')${nl2}EOF" "${wr}/w/src/a.py"
+  ws "python3 <<EOF${nl2}open('src/a.py','w')${nl2}EOF${nl2}echo done" "${wr}/w/src/a.py"
+  ws "cd src && python3 -c \"open('a.py','w')\"" "${wr}/w/src/a.py"
+  ws "python3 - <<'EOF' a b c d e f g h i j k l m n o p q r s t | tail -3${nl2}open('src/a.py','w')${nl2}EOF" "${wr}/w/src/a.py"
+  ws "python3 -c \"s = 'it\\\\'s'; open('src/a.py','w')\"" "${wr}/w/src/a.py"
+  ws "bash -c \"python3 -c \\\"open('src/a.py','w')\\\"\"" "${wr}/w/src/a.py"
+  # F3.15 literal targets
+  ws "python3 -c \"open('src/a.py','a')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py','x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py','r+')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py','wb')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"open('src/a.py', mode='w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"from pathlib import Path; Path('src/a.py').write_text('x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"Path('src/a.py').write_bytes(b'x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"Path('src/a.py').open('w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p='src/a.py'; open(p,'w').write('x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p = Path('src/a.py')${nl2}p.write_text('x')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p = Path('src/a.py')${nl2}p.open('w')\"" "${wr}/w/src/a.py"
+  ws "node -e \"const p = 'src/a.js'; fs.writeFileSync(p, 'x')\"" "${wr}/w/src/a.js"
+  ws "node -e \"fs.promises.writeFile('src/a.js', 'x')\"" "${wr}/w/src/a.js"
+  ws "python3 -c \"open('/tmp/z','w')\"" "${wr}/tmp/z"
+  ws "python3 -c \"open('~/z','w')\"" "${wr}/w/./~/z"
+  # F3.16 no target: reads, computed paths, doubt, text that only looks like a write
+  ws "python3 -c \"open('src/a.py').read()\"" ''
+  ws "python3 -c \"open('src/a.py','r')\"" ''
+  ws "python3 -c \"open('src/a.py','rb')\"" ''
+  ws "python3 -c \"open('/tmp/o','w').write(open('src/a.py').read())\"" "${wr}/tmp/o"
+  ws "python3 -c \"import os; open(os.path.join('src','a.py'),'w')\"" ''
+  ws "python3 -c \"open(f'src/{x}.py','w')\"" ''
+  ws "python3 -c \"open('src/%s.py' % x,'w')\"" ''
+  ws "python3 -c \"import sys; open(sys.argv[1],'w')\"" ''
+  ws "python3 -c \"for p in ['src/a.py']: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}p='src/b.py'${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py' + x; open(p,'w')\"" ''
+  ws "python3 -c \"open(p,'w')\"" ''
+  ws "python3 -c \"# open('src/a.py','w')${nl2}print(1)\"" ''
+  ws "python3 -c \"print(\\\"open('src/a.py','w')\\\")\"" ''
+  ws "python3 -c \"s = '''${nl2}open('src/a.py','w')${nl2}'''\"" ''
+  ws "python3 -c \"open('a\\\\n','w')\"" ''
+  ws "node -e \"fs.writeFileSync(path.join('src','a.js'),'x')\"" ''
+  ws "node -e \"fs.writeFileSync(\\\`src/\\\${x}.js\\\`,'x')\"" ''
+  ws "node -e \"// fs.writeFileSync('src/a.js','x')${nl2}1\"" ''
+  ws "node -e \"console.log(fs.readFileSync('src/a.js'))\"" ''
+  ws "python3 fix.py" ''
+  ws "python3 -m json.tool src/a.json" ''
+  ws "python3 --version" ''
+  ws "echo \"open('src/a.py','w')\"" ''
+  ws "cat <<'EOF'${nl2}open('src/a.py','w')${nl2}EOF" ''
+  ws "python3 script.py <<'EOF'${nl2}open('src/a.py','w')${nl2}EOF" ''
+  # F3.17 through the gate: the same judgement as any other target
+  fb "F3.17 python3 -c into the tree" "$r1" "python3 -c \"open('src/app.py','w').write('x')\"" 2
+  fb "F3.17 python3 heredoc into the tree" "$r1" "python3 - <<'EOF'${nl2}open('src/app.py','w').write('x')${nl2}EOF" 2
+  fb "F3.17 node -e into the tree" "$r1" "node -e \"require('fs').writeFileSync('src/app.js','x')\"" 2
+  fb "F3.17 python3 writes /tmp" "$r1" "python3 -c \"open('/tmp/out.txt','w')\"" 0
+  fb "F3.17 python3 reads the tree, writes /tmp" "$r1" "python3 -c \"open('/tmp/o','w').write(open('src/app.py').read())\"" 0
+  fb "F3.17 python3 STATE.md is on the allow-list" "$r1" "python3 -c \"open('STATE.md','w')\"" 0
+  fb "F3.17 python3 harness.toml is protected" "$r6" "python3 -c \"open('harness.toml','w')\"" 2
+  fb "F3.17 python3 inside .git" "$r1" "python3 -c \"open('.git/info/exclude','a')\"" 0
+  fb "F3.17 python3 after cd src" "$r1" "cd src && python3 -c \"open('a.py','w')\"" 2
+  fb "F3.17 python3 after cd /tmp" "$r1" "cd /tmp && python3 -c \"open('a.py','w')\"" 0
+  fb "F3.17 a worker writes through python3" "$r1" "python3 -c \"open('src/app.py','w')\"" 0 a1 coder
+  FBNAME=drafter FBNOT=coder fb "F3.17 python3 into docs/designs" "$r1" "python3 -c \"open('docs/designs/x.md','w')\"" 2
+  # F3.18 a long heredoc stays fast
+  body=""; for i in $(seq 1 480); do body="$body    rows.append({'name': name, 'value': compute(x, 3)})  # add a row${nl2}"; done
+  cmd="python3 - <<'EOF'${nl2}${body}open('src/z.py','w')${nl2}EOF"
+  t0=$(date +%s); body="$(write_targets /w "$cmd")"; t1=$(date +%s)
+  [ "$body" = "${wr}/w/src/z.py" ]; ok "wscripts: F3.18 a 50k heredoc still finds its target" $?
+  [ $((t1 - t0)) -le 3 ]; ok "wscripts: F3.18 a 50k heredoc takes 3 s at most" $?
+}
 g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   local vb va tb wr rv nl2 err d got lw
   vb="$(compgen -v)"
@@ -1218,7 +1307,7 @@ g_wtargets() {  # coordinator-hands-off F3: lib/write-targets.sh parser
   wt 'git checkout main' ''
   wt 'echo "a > b"' ''
   # F3.7
-  wt "python3 -c \"open('src/app.py','w').write('x')\"" ''
+  wt 'python3 fix.py' ''
   wt 'git apply fix.patch' ''
   wt 'f=src/app.py; echo x > $f' ''
   # F3.10
@@ -1392,7 +1481,7 @@ run_group() {  # name: run the group in a subshell, output and counters to files
 }
 OUT="$TROOT/out"; mkdir "$OUT"
 groups="g_read1 g_read2 g_failopen g_budget g_budgetb1 g_budgetb2 g_budgetb3 g_budgetb4 g_session g_commit1 g_commit2 g_commit3 g_commit4 g_secret g_ask1 g_ask2 g_ask3 g_fast"
-groups="$groups g_wtargets"   # coordinator-hands-off F3 parser, own line
+groups="$groups g_wscripts g_wtargets"   # coordinator-hands-off F3 parser, own line
 groups="$groups g_agents"   # coordinator-hands-off group, own line
 groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_handoff7 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
 groups="$groups g_descr"    # descriptions the hosted Claude app accepts
