@@ -518,7 +518,7 @@ check "commit: --no-verify denied"         2 $C "{\"tool_name\":\"Bash\",\"cwd\"
 # every way of spelling a commit reaches the gate; --no-verify makes "recognised" visible as exit 2
 for c in 'git -c user.name=x commit --no-verify -m x' 'git --no-pager commit --no-verify -m x' \
          "bash -c 'git commit --no-verify -m x'" 'sh -c "git commit --no-verify -m x"' \
-         $'cd /tmp\ngit commit --no-verify -m x' 'env A=1 git commit --no-verify -m x' \
+         $'cd .\ngit commit --no-verify -m x' 'env A=1 git commit --no-verify -m x' \
          '(git commit --no-verify -m x)' '/usr/bin/git commit --no-verify -m x'; do
   check "commit: recognised: ${c//$'\n'/\\n}" 2 $C "$(bash_cmd "$c")"
 done
@@ -1537,6 +1537,127 @@ g_measure() {  # dev/measure-tokens.sh: dedupe by message id, sidechain split, d
   out="$(bash "$ROOT/dev/measure-tokens.sh" --raw 2026-12-01 2026-12-31 "$p" | tr -s ' ')"
   case "$out" in *"sessions 1 |"*"main * 1 |"*"| 99999 / 99999 |"*) ok "measure: other window keeps only the later session" 0 ;; *) ok "measure: other window keeps only the later session" 1; echo "$out" ;; esac
 }
+cdfix() {  # fixture of the commit directory groups: A green, B and S red, U no config, in a fresh HOME
+  h="$(mktemp -d "$fresh/hcd.XXXXXX")"; mkdir -p "$h/proj"
+  A="$h/proj/a"; B="$h/proj/b"; S="$h/proj/b sp"; U="$h/proj/u"   # A green suite, B and S red suite, U no config
+  for x in "$A" "$B" "$S" "$U"; do mkdir -p "$x"; git -C "$x" init -q; done
+  printf '[test]\nunit = "true"\n[security]\nsecrets = "true"\n' > "$A/harness.toml"
+  for x in "$B" "$S"; do printf '[test]\nunit = "false"\n[security]\nsecrets = "true"\n' > "$x/harness.toml"; done
+  R="$h/proj/r"; R2="$h/proj/r2"
+  for x in "$R" "$R2"; do mkdir -p "$x/sub"; git -C "$x" init -q; printf '[test]\nunit = "test -f marker.txt"\n[security]\nsecrets = "test -f marker.txt"\n' > "$x/harness.toml"; echo ok > "$x/marker.txt"; done
+  cc() { HOME="$h" check "commit dir: $1" "$2" "$C" "$(bash_cmd "$3" "$4")"; }
+}
+g_commitcd() {  # the commit gate checks the repo the commit really happens in
+  local h A B S U R R2 x rc m
+  cdfix
+  cc "tilde cd with ;, from the green repo, lands in the red one" 2 'cd ~/proj/b; git commit -m x' "$A"
+  cc "tilde cd with &&" 2 'cd ~/proj/b && git add f && git commit -m x' "$A"
+  cc "reverse: red cwd, cd to the green repo passes" 0 'cd ~/proj/a && git commit -m x' "$B"
+  cc "\$HOME in cd" 2 'cd $HOME/proj/b && git commit -m x' "$A"
+  cc "\${HOME} in cd" 2 'cd ${HOME}/proj/b && git commit -m x' "$A"
+  cc "double quoted dir with a space" 2 "cd \"\$HOME/proj/b sp\" && git commit -m x" "$A"
+  cc "single quoted dir with a space" 2 "cd '$S' && git commit -m x" "$A"
+  cc "escaped space in a dir" 2 'cd ~/proj/b\ sp && git commit -m x' "$A"
+  cc "-C with tilde" 2 'git -C ~/proj/b commit -m x' "$A"
+  cc "-C with \$HOME" 2 'git -C $HOME/proj/b commit -m x' "$A"
+  cc "-C double quoted with a space" 2 "git -C \"\$HOME/proj/b sp\" commit -m x" "$A"
+  cc "-C single quoted with a space" 2 "git -C '$S' commit -m x" "$A"
+  cc "-C reverse passes" 0 'git -C ~/proj/a commit -m x' "$B"
+  cc "two -C options in a row" 2 'git -C ~/proj -C b commit -m x' "$A"
+  cc "two -C options, the last one wins" 0 'git -C ~/proj/b -C ../a commit -m x' "$B"
+  cc "-C after a cd, relative to it" 2 'cd ~/proj && git -C b commit -m x' "$A"
+  cc "two cd segments, relative one after the other" 2 'cd ~/proj; cd b && git commit -m x' "$A"
+  cc "three cd segments with .." 2 'cd ~/proj/a && cd .. && cd b && git commit -m x' "$A"
+  cc "cd segments split by a newline" 2 $'cd ~/proj\ncd b\ngit commit -m x' "$A"
+  cc "a later cd back to the green repo passes" 0 'cd ~/proj/b && cd ../a && git commit -m x' "$B"
+  cc "cd with no argument goes home, which has no config" 0 'cd && git commit -m x' "$B"
+  cc "cd -- with no dir goes home" 0 'cd -- && git commit -m x' "$B"
+  cc "cd -- before a dir" 2 'cd -- ~/proj/b && git commit -m x' "$A"
+  cc "subshell with cd" 2 '(cd ~/proj/b && git commit -m x)' "$A"
+  cc "a subshell that ended leaves the directory alone" 0 '(cd ~/proj/b); git commit -m x' "$A"
+  cc "cd inside bash -c" 2 'bash -c "cd ~/proj/b && git commit -m x"' "$A"
+  cc "cd in a pipeline stage does not move the commit" 0 'cd ~/proj/b | cat; git commit -m x' "$A"
+}
+g_commitcd2() {  # the commit gate checks the repo the commit really happens in
+  local h A B S U R R2 x rc m
+  cdfix
+  # not resolvable: deny when a gated repo is among the candidates, naming the step
+  cc "variable in cd, gated cwd, denied" 2 'cd $d && git commit -m x' "$A"
+  cc "command substitution in cd, gated cwd, denied" 2 'cd $(echo b) && git commit -m x' "$A"
+  cc "pushd, gated cwd, denied" 2 'pushd ~/proj/b && git commit -m x' "$A"
+  cc "cd to a missing dir, gated cwd, denied" 2 'cd ~/proj/none && git commit -m x' "$A"
+  cc "-C with a variable, gated cwd, denied" 2 'git -C $d commit -m x' "$A"
+  cc "unresolved, then an absolute cd, resolves again" 0 "cd \$d; cd $A && git commit -m x" "$B"
+  cc "variable in cd, no config anywhere, passes" 0 'cd $d && git commit -m x' "$U"
+  cc "plain resolvable dir without config passes" 0 'cd ~/proj/u && git commit -m x' "$U"
+  cc "from a session without config, cd into the red repo denied" 2 'cd ~/proj/b && git commit -m x' "$U"
+  cc "mkdir, cd, git init, commit passes from a gated cwd" 0 'mkdir newx && cd newx && git init -q && git commit -m x' "$A"
+  cc "cd into a dir made by the chain, no git init, lands in the red repo around it" 2 'mkdir newy && cd newy && git commit -m x' "$B"
+  cc "the same from the green repo passes" 0 'mkdir newy && cd newy && git commit -m x' "$A"
+  cc "mkdir, cd, commit from a session without config passes" 0 'mkdir newz && cd newz && git commit -m x' "$U"
+  # not simple: the cd may not have run, so every gated repo named before the commit is checked
+  cc "false && cd green; commit, from the red repo" 2 'false && cd ~/proj/a; git commit -m x' "$B"
+  cc "if false; then cd green; fi; commit, from the red repo" 2 'if false; then cd ~/proj/a; fi; git commit -m x' "$B"
+  cc "eval of a cd, from the red repo" 2 'eval "cd ~/proj/a"; git commit -m x' "$B"
+  cc "leading redirect before cd, from the red repo" 2 '>/dev/null cd ~/proj/a; git commit -m x' "$B"
+  cc "leading assignment before cd, from the red repo" 2 'x=1 cd ~/proj/a; git commit -m x' "$B"
+  cc "cd as the last stage of a pipeline, from the red repo" 2 'true | cd ~/proj/a; git commit -m x' "$B"
+  cc "cd behind ||, to the red repo, from the green one" 2 'false || cd ~/proj/b; git commit -m x' "$A"
+  cc "cd then || exit stays exact: red cwd, green target" 0 'cd ~/proj/a || exit 1; git commit -m x' "$B"
+  cc "cd after a plain command in a && chain stays exact (red target)" 2 'git add f && cd ~/proj/b && git commit -m x' "$A"
+  cc "cd after a plain command in a && chain stays exact (green target)" 0 'git add f && cd ~/proj/a && git commit -m x' "$B"
+  cc "a missing dir, git init, commit: gated against the red start repo" 2 'cd ~/proj/missing; git init -q; git commit -m x' "$B"
+  cc "the same from the green repo is unresolved, denied" 2 'cd ~/proj/missing; git init -q; git commit -m x' "$A"
+}
+g_commitcd3() {  # the commit gate checks the repo the commit really happens in
+  local h A B S U R R2 x rc m
+  cdfix
+  # literal assignments
+  cc "VAR=\$HOME/x then cd \$VAR, from no config" 2 'd=$HOME/proj/b; cd $d && git commit -m x' "$U"
+  cc "VAR=\$HOME/x then cd \$VAR, from the green repo" 2 'd=$HOME/proj/b; cd $d && git commit -m x' "$A"
+  cc "VAR=~/x then cd \"\$VAR\", green target from the red repo" 0 'd=~/proj/a; cd "$d" && git commit -m x' "$B"
+  cc "VAR=/abs then cd \${VAR}/sub" 2 "d=$h/proj; cd \${d}/b && git commit -m x" "$U"
+  cc "VAR in -C" 2 'd=~/proj/b; git -C $d commit -m x' "$U"
+  cc "assigned twice is unresolved: gated cwd denies" 2 'd=~/proj/a; d=~/proj/b; cd $d && git commit -m x' "$A"
+  cc "assigned twice is unresolved: no config anywhere passes" 0 'd=~/proj/a; d=~/proj/b; cd $d && git commit -m x' "$U"
+  cc "computed assignment is unresolved" 2 'd=$(echo b); cd ~/proj/$d && git commit -m x' "$A"
+  # several commits in one command
+  cc "two commits in two repos, the red one second" 2 'cd ~/proj/a && git commit -m x; cd ~/proj/b && git commit -m y' "$U"
+  cc "two commits in two repos, the red one first" 2 'cd ~/proj/b && git commit -m x; cd ~/proj/a && git commit -m y' "$U"
+  cc "two commits in two green or free repos pass" 0 'cd ~/proj/a && git commit -m x; cd ~/proj/u && git commit -m y' "$U"
+  cc "--no-verify on the second commit denied" 2 'git commit -m x; git commit --no-verify -m y' "$A"
+  cc "commit-tree as the second one denied" 2 'git commit -m x; git commit-tree HEAD^{tree}' "$A"
+  m="$(bash_cmd 'cd ~/proj/a && git commit -m x; cd ~/proj/b && git commit -m y' "$U" | (cd "$SBX" && HOME="$h" bash "$C" 2>&1 >/dev/null))"
+  mcheck "commit dir: the denial names the repo" "$m" "$B" 'zz-nothing'
+}
+g_commitcd4() {  # the commit gate checks the repo the commit really happens in
+  local h A B S U R R2 x rc m
+  cdfix
+  # variables and options that move git elsewhere
+  cc "--git-dir of the red repo, from the green one" 2 "git --git-dir=$B/.git commit -m x" "$A"
+  cc "GIT_DIR of the red repo, from the green one" 2 "GIT_DIR=$B/.git git commit -m x" "$A"
+  cc "env -C to the red repo, from the green one" 2 'env -C ~/proj/b git commit -m x' "$A"
+  cc "CDPATH with a relative cd" 2 'CDPATH=~/proj; cd b && git commit -m x' "$A"
+  # text that only contains a commit
+  cc "a message that mentions another git commit passes" 0 'git commit -m "split git commit in two"' "$A"
+  cc "quoted text with a missing dir falls back to the start repo (green)" 0 'echo "cd /nonexistent/zz && git commit -m x"' "$A"
+  cc "quoted text with a missing dir falls back to the start repo (red)" 2 'echo "cd /nonexistent/zz && git commit -m x"' "$B"
+  # the suite and the scan run at the repo root, however deep the commit starts
+  cc "suite at the root: commit from a subdirectory" 0 'git commit -m x' "$R/sub"
+  cc "suite at the root: cd sub" 0 'cd ~/proj/r/sub && git commit -m x' "$A"
+  cc "suite at the root: git -C sub" 0 'git -C ~/proj/r/sub commit -m x' "$A"
+  cc "suite at the root, two repos, each at its own root" 0 'git -C ~/proj/r/sub commit -m x; git -C ~/proj/r2/sub commit -m y' "$A"
+  rm "$R2/marker.txt"
+  cc "suite at the root, red: commit from a subdirectory" 2 'git commit -m x' "$R2/sub"
+  cc "suite at the root, red: cd sub" 2 'cd ~/proj/r2/sub && git commit -m x' "$A"
+  cc "suite at the root, red: git -C sub" 2 'git -C ~/proj/r2/sub commit -m x' "$A"
+  cc "suite at the root, two repos, the second is red" 2 'git -C ~/proj/r/sub commit -m x; git -C ~/proj/r2/sub commit -m y' "$A"
+  m="$(bash_cmd 'cd $d && git commit -m x' "$A" | (cd "$SBX" && HOME="$h" bash "$C" 2>&1 >/dev/null))"
+  mcheck "commit dir: the denial names the step" "$m" 'cd $d' 'zz-nothing'
+  mcheck "commit dir: the denial gives the way out" "$m" 'git -C <absolute path> commit' 'zz-nothing'
+  m="$(bash_cmd 'cd ~/proj/b && git commit -m x' "$A" | (cd "$SBX" && HOME="$h" bash "$C" 2>&1 >/dev/null))"
+  mcheck "commit dir: a red suite in B is reported from A's cwd" "$m" 'unit suite is red' 'cannot'
+}
 run_group() {  # name: run the group in a subshell, output and counters to files
   ( n=0; fail=0; "$1"; echo "$n $fail" > "$OUT/$1.rc" ) > "$OUT/$1.out" 2>&1 &
 }
@@ -1546,6 +1667,7 @@ groups="$groups g_wscripts g_wtargets"   # coordinator-hands-off F3 parser, own 
 groups="$groups g_agents"   # coordinator-hands-off group, own line
 groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_handoff7 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
 groups="$groups g_descr"    # descriptions the hosted Claude app accepts
+groups="$groups g_commitcd g_commitcd2 g_commitcd3 g_commitcd4"  # commit gate directory resolution
 groups="$groups g_measure"  # dev/measure-tokens.sh
 for g in $groups; do run_group $g; done
 wait

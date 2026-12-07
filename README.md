@@ -17,6 +17,7 @@ Not built yet:
 Known limits:
 
 - The commit gate cannot see commands built from variables, or heredocs that run later.
+- The commit gate works out the directory of a commit from the cd segments, `-C` options and literal `VAR=/path` assignments in the same command. When the command is not simple (a cd behind `||`, in a pipeline, `if` or `eval`, or with `CDPATH`, `GIT_DIR` or `env -C` around) it gates every gated repo the command names; a directory it cannot compute (another variable, `$( )`, `pushd`, a path that does not exist) is denied only if a gated repo is among those it knows, so a cd hidden in a script, or a variable set outside the command, is not seen. A directory made and `git init`ed in the same `&&` chain is treated as a new repo without config.
 - The read gate does not count reads made with `<` or `$( )`.
 - The hand-off gate reads inline `python` and `node` scripts (`-c`, `-e`, a heredoc) and denies a write whose target the script names literally. It cannot see script files, computed paths, other interpreters, `git apply`, `patch`, targets held in variables, or writes inside `$( )`. It does not stop `rm` of any file except the two config paths.
 - I develop and test on macOS only.
