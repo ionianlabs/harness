@@ -1515,6 +1515,28 @@ g_descr() {  # the hosted Claude app rejects a skill or agent description that c
   done
   ok "plugin: no skill or agent description contains < or >" $bad
 }
+g_measure() {  # dev/measure-tokens.sh: dedupe by message id, sidechain split, date window
+  local d="$TROOT/mt" out p="$TROOT/mt/proj"
+  mkdir -p "$p/aaa/subagents" "$p/bbb" "$p/ccc"
+  a() {  # sidechain, id, model, in, cache-write, cache-read, out, tool_use id (empty for none), tool name, timestamp
+    jq -nc --argjson sc "$1" --arg id "$2" --arg m "$3" --argjson u "[$4,$5,$6,$7]" --arg t "$8" --arg n "$9" --arg ts "${10}" \
+      '{type:"assistant",isSidechain:$sc,timestamp:$ts,message:{id:$id,model:$m,usage:{input_tokens:$u[0],cache_creation_input_tokens:$u[1],cache_read_input_tokens:$u[2],output_tokens:$u[3]},
+        content:[if $t == "" then {type:"text",text:"x"} else {type:"tool_use",id:$t,name:$n,input:{}} end]}}'
+  }
+  # session aaa (in window): m1 is written as two lines, 100 tokens, one Agent and one Bash call; m2 is 10 tokens
+  { a false m1 opus 10 20 30 40 t1 Agent 2026-11-10T08:00:00Z; a false m1 opus 10 20 30 40 t2 Bash 2026-11-10T08:00:01Z
+    a false m2 opus 1 2 3 4 "" "" 2026-11-10T08:00:02Z
+    a true  s1 sonnet 5 0 0 5 t3 Bash 2026-11-10T08:00:03Z; } > "$p/aaa.jsonl"        # sidechain line inside the main file: 10 tokens
+  { a true w1 sonnet 100 0 0 50 t4 Read 2026-11-10T08:00:04Z; a true w1 sonnet 100 0 0 50 "" "" 2026-11-10T08:00:05Z; } > "$p/aaa/subagents/agent-x.jsonl"   # 150 tokens, counted once
+  a false m3 opus 1000 0 0 0 "" "" 2026-11-12T08:00:00Z > "$p/bbb.jsonl"             # in window: 1000 tokens
+  a false m4 opus 99999 0 0 0 "" "" 2026-12-20T08:00:00Z > "$p/ccc.jsonl"            # outside the window
+  out="$(bash "$ROOT/dev/measure-tokens.sh" --raw 2026-11-09 2026-12-06 "$p" | tr -s ' ')"
+  case "$out" in *"sessions 2 | tool calls main 2, workers 2 | worker dispatches 1 |"*) ok "measure: window keeps 2 sessions, tool calls and dispatches counted once" 0 ;; *) ok "measure: window keeps 2 sessions, tool calls and dispatches counted once" 1; echo "$out" ;; esac
+  case "$out" in *"main * 2 |"*"| 555 / 1110 |"*) ok "measure: message id counted once (main 110 + 1000, median 555)" 0 ;; *) ok "measure: message id counted once (main 110 + 1000, median 555)" 1; echo "$out" ;; esac
+  case "$out" in *"work * 1 |"*"| 80 / 160 |"*) ok "measure: sidechain split (workers 10 + 150, from main file and subagents folder)" 0 ;; *) ok "measure: sidechain split (workers 10 + 150, from main file and subagents folder)" 1; echo "$out" ;; esac
+  out="$(bash "$ROOT/dev/measure-tokens.sh" --raw 2026-12-01 2026-12-31 "$p" | tr -s ' ')"
+  case "$out" in *"sessions 1 |"*"main * 1 |"*"| 99999 / 99999 |"*) ok "measure: other window keeps only the later session" 0 ;; *) ok "measure: other window keeps only the later session" 1; echo "$out" ;; esac
+}
 run_group() {  # name: run the group in a subshell, output and counters to files
   ( n=0; fail=0; "$1"; echo "$n $fail" > "$OUT/$1.rc" ) > "$OUT/$1.out" 2>&1 &
 }
@@ -1524,6 +1546,7 @@ groups="$groups g_wscripts g_wtargets"   # coordinator-hands-off F3 parser, own 
 groups="$groups g_agents"   # coordinator-hands-off group, own line
 groups="$groups g_handoff1 g_handoff2 g_handoff3 g_handoff4 g_handoff5 g_handoff6 g_handoff7 g_config"   # coordinator-hands-off F2 and F3 end to end, split to run in parallel
 groups="$groups g_descr"    # descriptions the hosted Claude app accepts
+groups="$groups g_measure"  # dev/measure-tokens.sh
 for g in $groups; do run_group $g; done
 wait
 total=0
