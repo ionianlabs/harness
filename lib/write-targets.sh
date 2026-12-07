@@ -564,6 +564,7 @@ _wt_wmode() {  # an open() mode that writes: w, a, x or a plus
 _wt_emitlit() {  # string index: a target when the string is a plain literal
   local p=${SV[$1]}
   [ "${SB[$1]}" != 1 ] || return 0
+  if [ "$cdseen" = 1 ]; then case "$p" in /*) ;; *) return 0 ;; esac; fi   # a script that changes directory: only absolute paths are known
   case "$p" in ''|*'$'*|*'`'*) return 0 ;; '~'|'~/'*) p="./$p" ;; esac   # neither python nor node expands ~
   _wt_abs "$p"
   if [ -n "$res" ]; then printf 'write\t%s\n' "$res"; fi
@@ -571,7 +572,7 @@ _wt_emitlit() {  # string index: a target when the string is a plain literal
 }
 
 _wt_bind() {  # name, kind (any or p): bidx = the string index of the one plain literal the name is assigned
-  local nm=$1 re cnt=0 r id='[A-Za-z0-9_$]'
+  local nm=$1 re cnt=0 r m
   bidx=
   if [ "$lang" = py ]; then
     re="(^|[$nl;])[ $tab]*$nm[ $tab]*=[ $tab]*(${M}([0-9]+)${E}|(pathlib\.)?Path\([ $tab]*${M}([0-9]+)${E}[ $tab]*\))[ $tab]*(\$|[$nl;])"
@@ -584,10 +585,20 @@ _wt_bind() {  # name, kind (any or p): bidx = the string index of the one plain 
   else
     [ "$2" = any ] || return 0; bidx=${BASH_REMATCH[3]}
   fi
-  # assigned once: every other assignment, loop variable, parameter or global makes the name unreliable
-  re="(^|[^A-Za-z0-9_.\$])($nm[ $tab]*([-+*/%|&^@:]|//|\*\*|>>|<<)?=([^=]|\$)|(for|as|global|nonlocal)[ $tab]+$nm([^A-Za-z0-9_]|\$)|(def|lambda|function)[^$nl]*[(, $tab]$nm[,) $tab=:])"
+  # assigned once: any other binding makes the name unreliable: assignment (also augmented or walrus),
+  # tuple, list, starred or destructuring targets, loop variables, as, import, def, class, function and
+  # lambda parameters, arrow parameters, catch
+  local bnd='[^A-Za-z0-9_.$]' nid='[^A-Za-z0-9_]' tg='[][A-Za-z0-9_,(){}:*.$ '"$tab"']'
+  re="(^|$bnd)($nm[ $tab]*([-+*/%|&^@:]|//|\\*\\*|>>|<<)?=([^=]|\$)|(for|as|global|nonlocal|catch|import|class)[ $tab(]+([^$nl;:=]*$bnd)?$nm($nid|\$)|(def|lambda|function)[^$nl]*[(, $tab]$nm[,) $tab=:(]|\\(([^()$nl]*$bnd)?$nm($nid[^()$nl]*)?\\)[ $tab]*=>)"
   r=$sk
   while [[ $r =~ $re ]] && [ "$cnt" -lt 2 ]; do cnt=$((cnt+1)); r=${r#*"${BASH_REMATCH[0]}"}; done
+  re="(^|[$nl;])[ $tab]*($tg*$bnd)?$nm($nid$tg*)?=([^=]|\$)"   # a compound target: the left side holds a comma, bracket or star
+  r=$sk
+  while [[ $r =~ $re ]] && [ "$cnt" -lt 2 ]; do
+    m=${BASH_REMATCH[0]}; r=${r#*"$m"}
+    case "$m" in *[A-Za-z0-9_]'('*) continue ;; esac   # a call with keyword arguments
+    case "$m" in *[,\(\[\{\*]*) cnt=$((cnt+1)) ;; esac
+  done
   [ "$cnt" = 1 ] || bidx=
   return 0
 }
@@ -646,7 +657,7 @@ _wt_h_node() {  # fs write call with a literal or a once-assigned name as the fi
 }
 
 _wt_script() {  # py or js, script text
-  local sk= ns=0 LC RC rname ridx bidx lang=$1 M=$'\002' E=$'\003' ws="[ $tab]*"
+  local sk= ns=0 cdseen=0 LC RC rname ridx bidx lang=$1 M=$'\002' E=$'\003' ws="[ $tab]*"
   local -a SV SB
   local nmre='[A-Za-z_][A-Za-z0-9_]*'
   if [ "$lang" = py ]; then
@@ -655,6 +666,7 @@ _wt_script() {  # py or js, script text
     case "$2" in *writeFile*|*appendFile*) ;; *) return 0 ;; esac
   fi
   _wt_scan "$lang" "$2"
+  case "$sk" in *chdir*) cdseen=1 ;; esac   # in code only: comments and strings are already out
   if [ "$lang" = py ]; then
     _wt_keys open _wt_h_open
     _wt_keys write_text _wt_h_write

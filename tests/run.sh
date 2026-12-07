@@ -1239,6 +1239,43 @@ g_wscripts() {  # coordinator-hands-off F3.14 to F3.18: inline python and node s
   ws "echo \"open('src/a.py','w')\"" ''
   ws "cat <<'EOF'${nl2}open('src/a.py','w')${nl2}EOF" ''
   ws "python3 script.py <<'EOF'${nl2}open('src/a.py','w')${nl2}EOF" ''
+  # F3.16 a script that changes directory: relative literals are no targets, absolute ones are
+  ws "python3 -c \"import os; os.chdir('/tmp'); open('src/a.py','w')\"" ''
+  ws "python3 - <<'EOF'${nl2}import os, tempfile${nl2}with tempfile.TemporaryDirectory() as d:${nl2}    os.chdir(d)${nl2}    open('src/a.py','w')${nl2}EOF" ''
+  ws "python3 -c \"import contextlib; contextlib.chdir('/tmp'); open('src/a.py','w')\"" ''
+  ws "node -e \"process.chdir('/tmp'); fs.writeFileSync('src/a.js','x')\"" ''
+  ws "python3 -c \"import os; os.chdir('/tmp'); open('/w/src/a.py','w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"import os; os.chdir('/tmp'); p='src/a.py'; Path(p).write_text('x')\"" ''
+  ws "python3 -c \"# os.chdir('/tmp')${nl2}open('src/a.py','w')\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"print(\\\"os.chdir('/tmp')\\\"); open('src/a.py','w')\"" "${wr}/w/src/a.py"
+  # F3.16 a name bound again in any way is no literal
+  ws "python3 -c \"p='src/a.py'${nl2}(p, q) = ('/tmp/a', 2)${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}p, q = '/tmp/a', 2${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}q, p = 2, '/tmp/a'${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}[p, q] = ['/tmp/a', 2]${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}*p, q = ['/tmp/a', 2]${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}(p := '/tmp/a')${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}for p in ['/tmp/a']: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}for q, p in z: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}with f() as p: open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}with f() as (q, p): open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}import tmp as p${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}from tmp import p${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}def f(p): open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}def p(): pass${nl2}open(p,'w')\"" ''
+  ws "python3 -c \"p='src/a.py'${nl2}f = lambda p: open(p,'w')\"" ''
+  ws "node -e \"let p = 'src/a.js'; ({p} = o); fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; [p] = o; fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; [q, p] = o; fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"var p = 'src/a.js'; var {p} = o; fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; for (const p of xs) fs.writeFileSync(p,'x')\"" ''
+  ws "node -e \"let p = 'src/a.js'; function f(p) { fs.writeFileSync(p,'x') }\"" ''
+  ws "node -e \"let p = 'src/a.js'; xs.forEach((p) => fs.writeFileSync(p,'x'))\"" ''
+  ws "node -e \"let p = 'src/a.js'; try { f() } catch (p) { fs.writeFileSync(p,'x') }\"" ''
+  ws "node -e \"let p = 'src/a.js'; import {x as p} from 'm'; fs.writeFileSync(p,'x')\"" ''
+  # a call that only passes the name, or keyword arguments, is no rebinding
+  ws "python3 -c \"p='src/a.py'${nl2}s = f(p, x=1)${nl2}with open(p, mode='w') as g: pass\"" "${wr}/w/src/a.py"
+  ws "python3 -c \"p='src/a.py'${nl2}print(p, end='')${nl2}open(p,'w')\"" "${wr}/w/src/a.py"
   # F3.17 through the gate: the same judgement as any other target
   fb "F3.17 python3 -c into the tree" "$r1" "python3 -c \"open('src/app.py','w').write('x')\"" 2
   fb "F3.17 python3 heredoc into the tree" "$r1" "python3 - <<'EOF'${nl2}open('src/app.py','w').write('x')${nl2}EOF" 2
